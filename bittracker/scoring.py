@@ -155,3 +155,27 @@ def select_best_candidate(
             best_score = s
             best = cand
     return best
+
+
+def compute_mm_metrics(
+    target_diameter_mm: float,
+    diameters_px: Iterable[float],
+) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """Return (mm_per_px, precision_mm, median_diameter_px) from actual target diameter in mm.
+
+    `precision_mm` is the half-pixel spatial quantization bound (+/- 0.5 * mm_per_px).
+    """
+    actual_mm = float(target_diameter_mm or 0.0)
+    if actual_mm <= 0.0:
+        return (None, None, None)
+    valid = sorted(float(d) for d in diameters_px if float(d) > 0.0)
+    if not valid:
+        return (None, None, None)
+    n = len(valid)
+    mid = n // 2
+    median_d = valid[mid] if n % 2 == 1 else (valid[mid - 1] + valid[mid]) * 0.5
+    if median_d <= 0.0:
+        return (None, None, None)
+    mm_per_px = actual_mm / median_d
+    precision_mm = mm_per_px * 0.5
+    return (mm_per_px, precision_mm, median_d)

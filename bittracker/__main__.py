@@ -113,6 +113,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--blur", type=int, choices=(0, 3, 5), default=int(os.getenv("BITTRACKER_BLUR_KSIZE", "3")), help="Gaussian blur kernel: 0 (off), 3, or 5 (default: 3)")
     p.add_argument("--min-diameter", type=float, default=float(os.getenv("BITTRACKER_MIN_DIAMETER", "4")), help="Minimum target diameter px, down to 1 (default: 4)")
     p.add_argument("--max-diameter", type=float, default=float(os.getenv("BITTRACKER_MAX_DIAMETER", "80")), help="Maximum target diameter px (default: 80)")
+    p.add_argument("--target-diameter-mm", type=float, default=float(os.getenv("BITTRACKER_TARGET_DIAMETER_MM", "0")), help="Actual target diameter in mm to compute mm/px and precision (0 disables)")
     p.add_argument("--no-shape-filter", action="store_true", default=os.getenv("BITTRACKER_SHAPE_FILTER", "1") == "0", help="Disable circularity/aspect/extent/solidity gates (for 1-3px targets)")
     p.add_argument("--min-circularity", type=float, default=float(os.getenv("BITTRACKER_MIN_CIRCULARITY", "0.50")), help="Minimum circularity 0..1 (default: 0.50)")
     p.add_argument("--min-contrast", type=float, default=float(os.getenv("BITTRACKER_MIN_CONTRAST", "12")), help="Minimum local contrast (default: 12)")
@@ -172,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         shape_filter=not args.no_shape_filter,
         min_diameter=args.min_diameter,
         max_diameter=args.max_diameter,
+        target_diameter_mm=args.target_diameter_mm,
         min_circularity=args.min_circularity,
         min_contrast=args.min_contrast,
         kalman_enabled=not args.no_kalman,

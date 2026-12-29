@@ -48,6 +48,8 @@
         <div class="row"><span>FPS</span><span id="m-fps">--</span></div>
         <div class="row"><span>CV</span><span id="m-cv">-- ms</span></div>
         <div class="row"><span>Pts</span><span id="m-trace">0</span></div>
+        <div class="row"><span>Scale</span><span id="m-scale">-- mm/px</span></div>
+        <div class="row"><span>Precision</span><span id="m-precision">-- mm</span></div>
         <div id="metric-focus" class="row" style="display:none;"><span>Focus</span><span id="m-focus">--</span></div>
         <div class="row"><span>Cam</span><span id="m-cam">--</span></div>
       </fieldset>
@@ -113,6 +115,10 @@
           <input id="c-max-d" type="number" min="2" max="400" step="1" />
         </div>
         <div class="row">
+          <label for="c-target-mm">Target Ø (mm)</label>
+          <input id="c-target-mm" type="number" min="0" max="1000" step="0.1" placeholder="0 = off" />
+        </div>
+        <div class="row">
           <label for="c-circ">Circ (<span id="v-circ">0.50</span>)</label>
           <input id="c-circ" type="range" min="0" max="0.95" step="0.05" />
         </div>
@@ -166,7 +172,11 @@
         <legend>Stream</legend>
         <div><label><input id="c-video-enabled" type="checkbox" checked /> Video stream</label></div>
         <div class="row">
-          <label for="c-stream-fps">Stream FPS</label>
+          <label for="c-fps">Capture FPS</label>
+          <input id="c-fps" type="number" min="1" max="120" step="1" />
+        </div>
+        <div class="row">
+          <label for="c-stream-fps">Preview FPS</label>
           <input id="c-stream-fps" type="number" min="1" max="60" step="1" />
         </div>
         <div class="row">
@@ -238,6 +248,8 @@
         fps: el("m-fps"),
         cv: el("m-cv"),
         trace: el("m-trace"),
+        scale: el("m-scale"),
+        precision: el("m-precision"),
         focusWrap: el("metric-focus"),
         focus: el("m-focus"),
         cam: el("m-cam"),
@@ -254,6 +266,7 @@
         blur_ksize: el("c-blur"),
         min_diameter: el("c-min-d"),
         max_diameter: el("c-max-d"),
+        target_diameter_mm: el("c-target-mm"),
         min_circularity: el("c-circ"),
         min_contrast: el("c-min-contrast"),
         detect_scale: el("c-scale"),
@@ -267,6 +280,7 @@
         shape_filter: el("c-shape"),
         show_trace: el("c-show-trace"),
         show_labels: el("c-show-labels"),
+        fps: el("c-fps"),
         video_enabled: el("c-video-enabled"),
         stream_fps: el("c-stream-fps"),
         jpeg_quality: el("c-jpeg-quality"),
@@ -400,6 +414,12 @@
         metrics.fps.textContent = s.fps !== undefined ? s.fps.toFixed(1) : "--";
         metrics.cv.textContent = s.process_ms !== undefined ? s.process_ms.toFixed(2) + " ms" : "-- ms";
         metrics.trace.textContent = String(s.trace_count ?? 0);
+        metrics.scale.textContent = (s.mm_per_px !== null && s.mm_per_px !== undefined)
+          ? Number(s.mm_per_px).toFixed(3) + " mm/px"
+          : "-- mm/px";
+        metrics.precision.textContent = (s.precision_mm !== null && s.precision_mm !== undefined)
+          ? "\u00b1" + Number(s.precision_mm).toFixed(3) + " mm"
+          : "-- mm";
         if (s.frame_width) {
           const tag = s.zoom > 1.01 ? " (ISP)" : "";
           metrics.cam.textContent = s.frame_width + "x" + s.frame_height + tag;
@@ -465,6 +485,7 @@
         inputs.blur_ksize.value = String(cfg.blur_ksize ?? 3);
         inputs.min_diameter.value = cfg.min_diameter;
         inputs.max_diameter.value = cfg.max_diameter;
+        inputs.target_diameter_mm.value = cfg.target_diameter_mm ?? 0;
         inputs.min_circularity.value = cfg.min_circularity;
         valCirc.textContent = Number(cfg.min_circularity).toFixed(2);
         inputs.min_contrast.value = cfg.min_contrast ?? 12;
@@ -479,6 +500,7 @@
         inputs.shape_filter.checked = cfg.shape_filter !== false;
         inputs.show_trace.checked = Boolean(cfg.show_trace);
         inputs.show_labels.checked = Boolean(cfg.show_labels);
+        inputs.fps.value = cfg.fps ?? 30;
         inputs.video_enabled.checked = cfg.video_enabled !== false;
         applyVideoMode(inputs.video_enabled.checked);
         inputs.stream_fps.value = cfg.stream_fps ?? 20;
@@ -551,6 +573,7 @@
       inputs.blur_ksize.addEventListener("change", () => patchConfig({ blur_ksize: Number(inputs.blur_ksize.value) }));
       inputs.min_diameter.addEventListener("change", () => patchConfig({ min_diameter: Number(inputs.min_diameter.value) }));
       inputs.max_diameter.addEventListener("change", () => patchConfig({ max_diameter: Number(inputs.max_diameter.value) }));
+      inputs.target_diameter_mm.addEventListener("change", () => patchConfig({ target_diameter_mm: Number(inputs.target_diameter_mm.value) }));
       inputs.min_circularity.addEventListener("input", () => { valCirc.textContent = Number(inputs.min_circularity.value).toFixed(2); });
       inputs.min_circularity.addEventListener("change", () => patchConfig({ min_circularity: Number(inputs.min_circularity.value) }));
       inputs.min_contrast.addEventListener("change", () => patchConfig({ min_contrast: Number(inputs.min_contrast.value) }));
@@ -565,6 +588,7 @@
       inputs.shape_filter.addEventListener("change", () => patchConfig({ shape_filter: inputs.shape_filter.checked }));
       inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
       inputs.show_labels.addEventListener("change", () => patchConfig({ show_labels: inputs.show_labels.checked }));
+      inputs.fps.addEventListener("change", () => patchConfig({ fps: Number(inputs.fps.value) }));
       inputs.video_enabled.addEventListener("change", () => {
         applyVideoMode(inputs.video_enabled.checked);
         patchConfig({ video_enabled: inputs.video_enabled.checked });

@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
-from .config import compute_output_size, compute_scaler_crop
+from .config import compute_output_size, compute_scaler_crop, select_sensor_mode
 
 log = logging.getLogger("bittracker.camera")
 
 
 class Picamera2Backend:
-    """Raspberry Pi CSI camera via Picamera2 with zero-copy YUV420 luminance, AF, and direct ScalerCrop."""
+    """Raspberry Pi CSI camera via Picamera2 with zero-copy YUV420 luminance, AF, high-FPS mode selection, and direct ScalerCrop."""
 
     name = "picamera2"
 
@@ -41,7 +41,10 @@ class Picamera2Backend:
         self._base_height = int(height)
         self._width = int(width)
         self._height = int(height)
-        self._fps = int(fps)
+        self._fps = max(1, min(120, int(fps)))
+        self._zoom = float(zoom)
+        self._pan_x = float(pan_x)
+        self._pan_y = float(pan_y)
         self._transform = libcamera.Transform(
             hflip=1 if flip_h else 0,
             vflip=1 if flip_v else 0,
@@ -50,18 +53,20 @@ class Picamera2Backend:
         self._last_af_range = af_range
         self._last_lens_position: Optional[float] = float(lens_position) if af_mode == "manual" else None
 
+        self._sensor_modes: list[dict[str, Any]] = list(getattr(self._picam2, "sensor_modes", []) or [])
+        self._active_sensor_mode: Optional[dict[str, Any]] = None
         self._base_scaler_crop: Optional[Tuple[int, int, int, int]] = None
         self._min_scaler_crop: Tuple[int, int] = (64, 48)
         self._current_scaler_crop: Optional[Tuple[int, int, int, int]] = None
         self.has_autofocus: bool = False
         self.has_scaler_crop: bool = False
 
-        config = self._picam2.create_video_configuration(
-            main={"size": (self._width, self._height), "format": "YUV420"},
-            controls={"FrameRate": float(self._fps)},
-            buffer_count=4,
-            transform=self._transform,
-        )
+        out_w, out_h = compute_output_size(self._base_width, self._base_height, self._zoom)
+        self._width, self._height = out_w, out_h
+        mode = select_sensor_mode(self._sensor_modes, self._fps, out_w, out_h)
+        self._active_sensor_mode = mode
+
+        config = self._make_video_config(out_w, out_h, self._fps, mode, scaler_crop=None)
         self._picam2.configure(config)
         self._picam2.start()
 
@@ -74,20 +79,69 @@ class Picamera2Backend:
 
         self._init_scaler_crop_bounds(cam_controls)
         if self.has_scaler_crop and float(zoom) > 1.001:
-            self.set_crop(zoom, pan_x, pan_y)
+            self._apply_scaler_crop_control(self._zoom, self._pan_x, self._pan_y)
 
-        # Allow auto-exposure and initial autofocus a brief moment to settle.
+        # Explicitly enforce frame duration limits so auto-exposure doesn't drag framerate down.
+        self._apply_fps_controls(self._fps)
+
         time.sleep(0.25)
+        mode_desc = f"{mode['size'][0]}x{mode['size'][1]}@{mode['fps']:.0f}" if mode else "auto"
         log.info(
-            "Opened Picamera2 camera: %dx%d (base %dx%d) @ %dfps (YUV420 Y-plane, autofocus=%s, scaler_crop=%s)",
+            "Opened Picamera2 camera: %dx%d (base %dx%d) target=%dfps mode=%s (YUV420 Y-plane, AF=%s, ScalerCrop=%s)",
             self._width,
             self._height,
             self._base_width,
             self._base_height,
             self._fps,
+            mode_desc,
             f"{af_mode}/{af_range}" if self.has_autofocus else "n/a",
             "yes" if self.has_scaler_crop else "no",
         )
+
+    def _fps_controls(self, fps: int) -> dict[str, Any]:
+        target = max(1, min(120, int(fps)))
+        frame_us = max(1000, int(round(1_000_000.0 / float(target))))
+        return {
+            "FrameRate": float(target),
+            "FrameDurationLimits": (frame_us, frame_us),
+        }
+
+    def _make_video_config(
+        self,
+        out_w: int,
+        out_h: int,
+        fps: int,
+        sensor_mode: Optional[dict[str, Any]],
+        scaler_crop: Optional[Tuple[int, int, int, int]] = None,
+    ):
+        controls: dict[str, Any] = self._fps_controls(fps)
+        if scaler_crop is not None:
+            controls["ScalerCrop"] = scaler_crop
+        kwargs: dict[str, Any] = {
+            "main": {"size": (int(out_w), int(out_h)), "format": "YUV420"},
+            "controls": controls,
+            "buffer_count": 4,
+            "transform": self._transform,
+        }
+        if sensor_mode is not None:
+            sensor_cfg: dict[str, Any] = {"output_size": tuple(sensor_mode["size"])}
+            if "bit_depth" in sensor_mode:
+                sensor_cfg["bit_depth"] = int(sensor_mode["bit_depth"])
+            kwargs["sensor"] = sensor_cfg
+        return self._picam2.create_video_configuration(**kwargs)
+
+    def _apply_fps_controls(self, fps: int) -> bool:
+        try:
+            self._picam2.set_controls(self._fps_controls(fps))
+            return True
+        except Exception as exc:
+            log.warning("Failed to set FrameDurationLimits for %dfps (%s); trying FrameRate only", fps, exc)
+            try:
+                self._picam2.set_controls({"FrameRate": float(max(1, min(120, int(fps))))})
+                return True
+            except Exception as exc2:
+                log.warning("Failed to set FrameRate=%dfps: %s", fps, exc2)
+                return False
 
     def _init_scaler_crop_bounds(self, cam_controls: dict) -> None:
         if "ScalerCrop" not in cam_controls:
@@ -131,10 +185,9 @@ class Picamera2Backend:
         self._current_scaler_crop = base_rect
         self.has_scaler_crop = base_rect is not None
 
-    def set_crop(self, zoom: float, pan_x: float = 0.5, pan_y: float = 0.5) -> bool:
+    def _apply_scaler_crop_control(self, zoom: float, pan_x: float, pan_y: float) -> bool:
         if not self.has_scaler_crop or self._base_scaler_crop is None:
             return False
-
         rect = compute_scaler_crop(
             self._base_scaler_crop,
             zoom,
@@ -142,70 +195,156 @@ class Picamera2Backend:
             pan_y,
             min_size=self._min_scaler_crop,
         )
-        out_w, out_h = compute_output_size(self._base_width, self._base_height, zoom)
-
-        if (out_w, out_h) != (self._width, self._height):
-            stopped = False
-            try:
-                config = self._picam2.create_video_configuration(
-                    main={"size": (out_w, out_h), "format": "YUV420"},
-                    controls={"FrameRate": float(self._fps), "ScalerCrop": rect},
-                    buffer_count=4,
-                    transform=self._transform,
-                )
-                self._picam2.stop()
-                stopped = True
-                self._picam2.configure(config)
-                self._picam2.start()
-                self._width = out_w
-                self._height = out_h
-                self._current_scaler_crop = rect
-                if self.has_autofocus:
-                    self.set_focus(
-                        self._last_af_mode,
-                        self._last_af_range,
-                        self._last_lens_position or 0.0,
-                    )
-                log.info(
-                    "ISP ScalerCrop configured: %s -> output=%dx%d (zoom=%.2fx)",
-                    rect,
-                    out_w,
-                    out_h,
-                    float(zoom),
-                )
-                return True
-            except Exception as exc:
-                log.warning("Failed to reconfigure ISP output to %dx%d (%s); applying ScalerCrop only", out_w, out_h, exc)
-                if stopped:
-                    try:
-                        fallback_cfg = self._picam2.create_video_configuration(
-                            main={"size": (self._width, self._height), "format": "YUV420"},
-                            controls={"FrameRate": float(self._fps), "ScalerCrop": rect},
-                            buffer_count=4,
-                            transform=self._transform,
-                        )
-                        self._picam2.configure(fallback_cfg)
-                        self._picam2.start()
-                        if self.has_autofocus:
-                            self.set_focus(
-                                self._last_af_mode,
-                                self._last_af_range,
-                                self._last_lens_position or 0.0,
-                            )
-                        self._current_scaler_crop = rect
-                        return True
-                    except Exception as restart_exc:
-                        log.error("Failed to restart Picamera2 after crop error: %s", restart_exc)
-                        return False
-
         try:
             self._picam2.set_controls({"ScalerCrop": rect})
             self._current_scaler_crop = rect
-            log.info("ISP ScalerCrop updated: %s (output=%dx%d, zoom=%.2fx)", rect, self._width, self._height, float(zoom))
+            log.info(
+                "ISP ScalerCrop updated: %s (output=%dx%d, zoom=%.2fx)",
+                rect,
+                self._width,
+                self._height,
+                float(zoom),
+            )
             return True
         except Exception as exc:
             log.warning("Failed to set ScalerCrop (%s): %s", rect, exc)
             return False
+
+    def _reconfigure(
+        self,
+        out_w: int,
+        out_h: int,
+        fps: int,
+        sensor_mode: Optional[dict[str, Any]],
+        zoom: float,
+        pan_x: float,
+        pan_y: float,
+    ) -> bool:
+        rect: Optional[Tuple[int, int, int, int]] = None
+        mode_changed = sensor_mode != self._active_sensor_mode
+        if self.has_scaler_crop and self._base_scaler_crop is not None and not mode_changed:
+            rect = compute_scaler_crop(
+                self._base_scaler_crop,
+                zoom,
+                pan_x,
+                pan_y,
+                min_size=self._min_scaler_crop,
+            )
+
+        stopped = False
+        try:
+            config = self._make_video_config(out_w, out_h, fps, sensor_mode, scaler_crop=rect)
+            self._picam2.stop()
+            stopped = True
+            self._picam2.configure(config)
+            self._picam2.start()
+
+            self._width = int(out_w)
+            self._height = int(out_h)
+            self._fps = int(fps)
+            self._active_sensor_mode = sensor_mode
+            self._zoom = float(zoom)
+            self._pan_x = float(pan_x)
+            self._pan_y = float(pan_y)
+
+            if mode_changed:
+                cam_controls = getattr(self._picam2, "camera_controls", {}) or {}
+                self._init_scaler_crop_bounds(cam_controls)
+                if self.has_scaler_crop and zoom > 1.001:
+                    self._apply_scaler_crop_control(zoom, pan_x, pan_y)
+            elif rect is not None:
+                self._current_scaler_crop = rect
+
+            self._apply_fps_controls(self._fps)
+            if self.has_autofocus:
+                self.set_focus(
+                    self._last_af_mode,
+                    self._last_af_range,
+                    self._last_lens_position or 0.0,
+                )
+
+            mode_desc = (
+                f"{sensor_mode['size'][0]}x{sensor_mode['size'][1]}@{sensor_mode['fps']:.0f}"
+                if sensor_mode
+                else "auto"
+            )
+            log.info(
+                "Reconfigured Picamera2: output=%dx%d target=%dfps mode=%s zoom=%.2fx",
+                self._width,
+                self._height,
+                self._fps,
+                mode_desc,
+                self._zoom,
+            )
+            return True
+        except Exception as exc:
+            log.warning(
+                "Failed to reconfigure Picamera2 (%dx%d @ %dfps): %s",
+                out_w,
+                out_h,
+                fps,
+                exc,
+            )
+            if stopped:
+                try:
+                    fallback_cfg = self._make_video_config(
+                        self._width,
+                        self._height,
+                        self._fps,
+                        self._active_sensor_mode,
+                        scaler_crop=self._current_scaler_crop,
+                    )
+                    self._picam2.configure(fallback_cfg)
+                    self._picam2.start()
+                    self._apply_fps_controls(self._fps)
+                    if self.has_autofocus:
+                        self.set_focus(
+                            self._last_af_mode,
+                            self._last_af_range,
+                            self._last_lens_position or 0.0,
+                        )
+                except Exception as restart_exc:
+                    log.error("Failed to restart Picamera2 after reconfigure error: %s", restart_exc)
+            return False
+
+    def set_fps(self, fps: int) -> bool:
+        target = max(1, min(120, int(fps)))
+        desired_mode = select_sensor_mode(self._sensor_modes, target, self._width, self._height)
+        if desired_mode != self._active_sensor_mode:
+            return self._reconfigure(
+                self._width,
+                self._height,
+                target,
+                desired_mode,
+                self._zoom,
+                self._pan_x,
+                self._pan_y,
+            )
+        self._fps = target
+        ok = self._apply_fps_controls(target)
+        if ok:
+            log.info("Capture FPS updated: %dfps (sensor mode unchanged)", target)
+        return ok
+
+    def set_crop(self, zoom: float, pan_x: float = 0.5, pan_y: float = 0.5) -> bool:
+        if not self.has_scaler_crop or self._base_scaler_crop is None:
+            return False
+
+        out_w, out_h = compute_output_size(self._base_width, self._base_height, zoom)
+        if (out_w, out_h) != (self._width, self._height):
+            desired_mode = select_sensor_mode(self._sensor_modes, self._fps, out_w, out_h)
+            if self._reconfigure(out_w, out_h, self._fps, desired_mode, zoom, pan_x, pan_y):
+                return True
+            # Fallback to updating ScalerCrop without resizing output.
+            self._zoom = float(zoom)
+            self._pan_x = float(pan_x)
+            self._pan_y = float(pan_y)
+            return self._apply_scaler_crop_control(zoom, pan_x, pan_y)
+
+        self._zoom = float(zoom)
+        self._pan_x = float(pan_x)
+        self._pan_y = float(pan_y)
+        return self._apply_scaler_crop_control(zoom, pan_x, pan_y)
 
     def set_focus(self, af_mode: str, af_range: str, lens_position: float = 0.0) -> bool:
         if not self.has_autofocus:

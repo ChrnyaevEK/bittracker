@@ -18,6 +18,7 @@ from bittracker.config import (
     compute_scaler_crop,
     load_saved_settings,
     save_settings,
+    select_sensor_mode,
 )
 from bittracker.kalman import Kalman2D
 from bittracker.scoring import (
@@ -26,6 +27,7 @@ from bittracker.scoring import (
     compute_aspect_ratio,
     compute_circularity,
     compute_extent,
+    compute_mm_metrics,
     compute_solidity,
     deduplicate_candidates,
     equivalent_diameter,
@@ -134,6 +136,7 @@ class TestConfig(unittest.TestCase):
                 "pan_x": 0.25,
                 "pan_y": 0.75,
                 "video_enabled": False,
+                "fps": 120,
             }
         )
         self.assertEqual(updated.polarity, "dark")
@@ -146,18 +149,42 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(updated.pan_x, 0.25)
         self.assertEqual(updated.pan_y, 0.75)
         self.assertFalse(updated.video_enabled)
+        self.assertEqual(updated.fps, 120)
         self.assertEqual(updated.port, 8080)
+
+    def test_select_sensor_mode_imx708(self) -> None:
+        imx708_modes = [
+            {"size": (1536, 864), "fps": 120.13, "bit_depth": 10},
+            {"size": (2304, 1296), "fps": 56.03, "bit_depth": 10},
+            {"size": (4608, 2592), "fps": 14.35, "bit_depth": 10},
+        ]
+        # 30 fps picks 2304x1296 (highest res able to sustain 30 fps)
+        self.assertEqual(select_sensor_mode(imx708_modes, 30, 640, 480)["size"], (2304, 1296))
+        # 60 fps and 120 fps switch to the fast 1536x864 readout mode
+        self.assertEqual(select_sensor_mode(imx708_modes, 60, 640, 480)["size"], (1536, 864))
+        self.assertEqual(select_sensor_mode(imx708_modes, 120, 640, 480)["size"], (1536, 864))
+        # Above hardware max still picks the fastest mode
+        self.assertEqual(select_sensor_mode(imx708_modes, 240, 640, 480)["size"], (1536, 864))
+        self.assertIsNone(select_sensor_mode([], 60))
 
     def test_save_and_load_settings_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "settings.json"
-            cfg = TrackerConfig(zoom=3.5, polarity="dark", video_enabled=False, trace_width=1, port=9999).clamped()
+            cfg = TrackerConfig(
+                zoom=3.5,
+                polarity="dark",
+                video_enabled=False,
+                trace_width=1,
+                target_diameter_mm=12.5,
+                port=9999,
+            ).clamped()
             save_settings(path, cfg)
             loaded = load_saved_settings(path)
             self.assertEqual(loaded["zoom"], 3.5)
             self.assertEqual(loaded["polarity"], "dark")
             self.assertFalse(loaded["video_enabled"])
             self.assertEqual(loaded["trace_width"], 1)
+            self.assertEqual(loaded["target_diameter_mm"], 12.5)
             self.assertNotIn("port", loaded)
             self.assertEqual(load_saved_settings(Path(tmp) / "missing.json"), {})
 
@@ -222,6 +249,19 @@ class TestScoring(unittest.TestCase):
         )
         self.assertIsNotNone(best)
         self.assertEqual(best.cx, 102.0)
+
+    def test_compute_mm_metrics(self) -> None:
+        self.assertEqual(compute_mm_metrics(0.0, [10.0]), (None, None, None))
+        self.assertEqual(compute_mm_metrics(10.0, []), (None, None, None))
+        mm_per_px, precision_mm, med_d = compute_mm_metrics(5.0, [10.0])
+        self.assertAlmostEqual(mm_per_px, 0.5, places=6)
+        self.assertAlmostEqual(precision_mm, 0.25, places=6)
+        self.assertAlmostEqual(med_d, 10.0, places=6)
+        # Median resists outlier blob diameters
+        mm_per_px, precision_mm, med_d = compute_mm_metrics(10.0, [19.0, 20.0, 100.0])
+        self.assertAlmostEqual(med_d, 20.0, places=6)
+        self.assertAlmostEqual(mm_per_px, 0.5, places=6)
+        self.assertAlmostEqual(precision_mm, 0.25, places=6)
 
 
 class TestMultiTargetAssociation(unittest.TestCase):

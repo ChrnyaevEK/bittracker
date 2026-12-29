@@ -63,7 +63,7 @@ Pass flags to `./start.sh` or copy `config.env.example` to `config.env`:
 | Flag | Default | Description |
 |---|---|---|
 | `--width` / `--height` | `640` / `480` | Base capture resolution |
-| `--fps` | `30` | Target camera capture FPS |
+| `--fps` | `30` | Target camera capture FPS (`1..120`, live-tunable; automatically selects IMX708 `1536×864` 120 fps mode above 56 fps) |
 | `--no-video` | off | Disable MJPEG video/JPEG encoding and stream trace-only SSE at max camera rate |
 | `--stream-fps` | `20` | Max MJPEG browser preview FPS |
 | `--settings-file` | `settings.json` | JSON file used by **Save** to persist settings across restarts |
@@ -76,6 +76,7 @@ Pass flags to `./start.sh` or copy `config.env.example` to `config.env`:
 | `--detect-scale` | `1.0` | Downscale factor (`0.25..1.0`) for faster detection on slower Pis |
 | `--blur` | `3` | Gaussian blur kernel: `0` (off), `3`, or `5` (use `0` for 1–3 px targets) |
 | `--min-diameter` / `--max-diameter` | `4` / `80` | Accepted circle diameter range in pixels (down to `1`) |
+| `--target-diameter-mm` | `0` | Actual target diameter in mm to compute live `mm/px` scale and `±mm` precision (`0` disables) |
 | `--no-shape-filter` | off | Disable circularity/aspect/extent/solidity gates for tiny 1–3 px dots |
 | `--min-circularity` | `0.50` | Minimum `4π·area/perimeter²` score |
 | `--no-kalman` | off | Disable Kalman smoothing filter (raw sub-pixel coordinates) |

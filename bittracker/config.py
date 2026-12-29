@@ -55,6 +55,7 @@ class TrackerConfig:
     shape_filter: bool = True  # False disables circularity/aspect/extent/solidity rejection (best for 1-3px dots)
     min_diameter: float = 4.0
     max_diameter: float = 80.0
+    target_diameter_mm: float = 0.0  # actual target diameter in mm (0 = disabled)
     min_circularity: float = 0.50
     min_aspect_ratio: float = 0.55
     min_extent: float = 0.42
@@ -121,6 +122,7 @@ class TrackerConfig:
 
         c.min_diameter = max(1.0, min(400.0, float(c.min_diameter)))
         c.max_diameter = max(c.min_diameter + 1.0, min(600.0, float(c.max_diameter)))
+        c.target_diameter_mm = max(0.0, min(1000.0, float(c.target_diameter_mm)))
         c.min_circularity = max(0.0, min(0.98, float(c.min_circularity)))
         c.min_aspect_ratio = max(0.0, min(1.0, float(c.min_aspect_ratio)))
         c.min_extent = max(0.0, min(0.95, float(c.min_extent)))
@@ -156,6 +158,7 @@ LIVE_CONFIG_KEYS = {
     "detect_scale",
     "min_diameter",
     "max_diameter",
+    "target_diameter_mm",
     "shape_filter",
     "min_circularity",
     "min_aspect_ratio",
@@ -174,6 +177,7 @@ LIVE_CONFIG_KEYS = {
     "show_overlay",
     "show_trace",
     "show_labels",
+    "fps",
     "video_enabled",
     "stream_fps",
     "jpeg_quality",
@@ -237,6 +241,49 @@ def compute_scaler_crop(
     x = max(bx, min(bx + max_dx, x))
     y = max(by, min(by + max_dy, y))
     return (x, y, cw, ch)
+
+
+def select_sensor_mode(
+    sensor_modes: list[dict[str, Any]],
+    target_fps: float,
+    min_width: int = 0,
+    min_height: int = 0,
+) -> dict[str, Any] | None:
+    """Pick the best camera sensor mode capable of hitting `target_fps`.
+
+    On Raspberry Pi Camera Module 3 (IMX708), this picks:
+      - 2304x1296 (56 fps) when target_fps <= 56
+      - 1536x864  (120 fps) when target_fps > 56
+    If no mode reaches `target_fps`, returns the highest-FPS mode available.
+    """
+    valid: list[dict[str, Any]] = []
+    for mode in sensor_modes or []:
+        if not isinstance(mode, dict):
+            continue
+        size = mode.get("size")
+        fps = mode.get("fps")
+        if not (isinstance(size, (tuple, list)) and len(size) == 2 and fps is not None):
+            continue
+        w, h = int(size[0]), int(size[1])
+        if w <= 0 or h <= 0 or float(fps) <= 0.0:
+            continue
+        valid.append(mode)
+
+    if not valid:
+        return None
+
+    desired = max(1.0, float(target_fps))
+    fast_enough = [m for m in valid if float(m["fps"]) >= desired - 0.5]
+    if fast_enough:
+        large_enough = [
+            m for m in fast_enough if int(m["size"][0]) >= int(min_width) and int(m["size"][1]) >= int(min_height)
+        ]
+        pool = large_enough or fast_enough
+        # Maximize resolution (best sharpness & ScalerCrop headroom) while still hitting target_fps.
+        return max(pool, key=lambda m: (int(m["size"][0]) * int(m["size"][1]), float(m["fps"])))
+
+    # No mode reaches target_fps: pick the fastest sensor readout mode available.
+    return max(valid, key=lambda m: (float(m["fps"]), int(m["size"][0]) * int(m["size"][1])))
 
 
 class LiveConfig:

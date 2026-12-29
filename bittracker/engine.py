@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from .camera import Picamera2Backend
 from .config import DEFAULT_SETTINGS_FILE, LiveConfig, TrackerConfig, save_settings as write_settings_file
+from .scoring import compute_mm_metrics
 from .tracker import FrameResult, MultiTargetTracker
 
 log = logging.getLogger("bittracker")
@@ -261,6 +262,7 @@ class TrackerEngine:
         last_log_ts = time.monotonic()
         last_meta_ts = 0.0
         init_cfg = self.live_config.snapshot()
+        prev_fps: int = int(init_cfg.fps)
         prev_zoom_key: tuple[float, float, float] = (
             round(init_cfg.zoom, 3),
             round(init_cfg.pan_x, 3),
@@ -270,7 +272,8 @@ class TrackerEngine:
         consecutive_read_errors = 0
 
         log.info(
-            "Tracking loop started (polarity=%s, thresh=%s, d=%.0f..%.0fpx, max_targets=%d, zoom=%.2fx)",
+            "Tracking loop started (fps=%d, polarity=%s, thresh=%s, d=%.0f..%.0fpx, max_targets=%d, zoom=%.2fx)",
+            init_cfg.fps,
             init_cfg.polarity,
             init_cfg.thresh_mode,
             init_cfg.min_diameter,
@@ -281,8 +284,11 @@ class TrackerEngine:
 
         while not self._stop_event.is_set():
             cfg = self.live_config.snapshot()
-            zoom_key = (round(cfg.zoom, 3), round(cfg.pan_x, 3), round(cfg.pan_y, 3))
+            if int(cfg.fps) != prev_fps:
+                prev_fps = int(cfg.fps)
+                camera.set_fps(prev_fps)
 
+            zoom_key = (round(cfg.zoom, 3), round(cfg.pan_x, 3), round(cfg.pan_y, 3))
             if zoom_key != prev_zoom_key:
                 prev_zoom_key = zoom_key
                 if camera.set_crop(cfg.zoom, cfg.pan_x, cfg.pan_y):
@@ -346,8 +352,15 @@ class TrackerEngine:
                             self._jpeg_seq += 1
                             self._frame_cond.notify_all()
 
-            targets_payload = [
-                {
+            target_mm = float(cfg.target_diameter_mm)
+            mm_per_px, precision_mm, measured_d_px = compute_mm_metrics(
+                target_mm,
+                (tr.diameter for tr in result.tracks),
+            )
+
+            targets_payload = []
+            for tr in result.tracks:
+                item: Dict[str, Any] = {
                     "id": tr.track_id,
                     "color": tr.color_hex,
                     "state": tr.state,
@@ -361,8 +374,12 @@ class TrackerEngine:
                     "circularity": round(tr.circularity, 2),
                     "contrast": round(tr.contrast, 1),
                 }
-                for tr in result.tracks
-            ]
+                if target_mm > 0.0 and tr.diameter > 0.0:
+                    t_scale = target_mm / tr.diameter
+                    item["mm_per_px"] = round(t_scale, 4)
+                    item["x_mm"] = round(tr.x * t_scale, 3)
+                    item["y_mm"] = round(tr.y * t_scale, 3)
+                targets_payload.append(item)
 
             if any(tr.state == "LOCKED" for tr in result.tracks):
                 overall_state = "TRACKING"
@@ -391,6 +408,10 @@ class TrackerEngine:
                 "base_width": cfg.width,
                 "base_height": cfg.height,
                 "zoom": round(cfg.zoom, 2),
+                "target_diameter_mm": round(target_mm, 3),
+                "mm_per_px": round(mm_per_px, 4) if mm_per_px is not None else None,
+                "precision_mm": round(precision_mm, 4) if precision_mm is not None else None,
+                "measured_d_px": round(measured_d_px, 2) if measured_d_px is not None else None,
                 "camera": self._camera_name,
                 "has_autofocus": bool(camera.has_autofocus),
                 "focus_locked": bool(self._focus_locked or cfg.af_mode == "manual"),
