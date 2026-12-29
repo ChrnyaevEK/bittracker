@@ -55,6 +55,9 @@ class TrackerEngine:
         }
 
         self._start_ts = time.monotonic()
+        self._last_af_mode: str = config.af_mode if config.af_mode in ("continuous", "auto") else "continuous"
+        self._focus_locked: bool = False
+        self._live_lens_position: Optional[float] = None
 
     def start(self) -> None:
         cfg = self.live_config.snapshot()
@@ -144,11 +147,46 @@ class TrackerEngine:
         if self._camera is None:
             return False
         cfg = self.live_config.snapshot()
+        if cfg.af_mode in ("continuous", "auto"):
+            self._last_af_mode = cfg.af_mode
+            self._focus_locked = False
+        else:
+            self._focus_locked = True
+            self._live_lens_position = cfg.lens_position
         return self._camera.set_focus(cfg.af_mode, cfg.af_range, cfg.lens_position)
+
+    def set_focus_lock(self, locked: bool) -> tuple[bool, bool, dict[str, Any]]:
+        cfg = self.live_config.snapshot()
+        if self._camera is None:
+            return (False, self._focus_locked, cfg.to_public_dict())
+
+        if locked:
+            ok, pos = self._camera.lock_focus(cfg.lens_position)
+            if ok:
+                self._focus_locked = True
+                self._live_lens_position = pos
+                updated = self.live_config.update({"af_mode": "manual", "lens_position": pos})
+                return (True, True, updated.to_public_dict())
+            return (False, self._focus_locked, cfg.to_public_dict())
+
+        target_mode = self._last_af_mode if self._last_af_mode in ("continuous", "auto") else "continuous"
+        updated = self.live_config.update({"af_mode": target_mode})
+        ok = self._camera.set_focus(updated.af_mode, updated.af_range, updated.lens_position)
+        if ok:
+            self._focus_locked = False
+            log.info("FOCUS UNLOCKED — autofocus resumed (%s/%s)", updated.af_mode, updated.af_range)
+        return (ok, self._focus_locked, updated.to_public_dict())
 
     def trigger_autofocus(self) -> bool:
         if self._camera is None:
             return False
+        cfg = self.live_config.snapshot()
+        # If currently locked in manual mode, switch to single-shot AF to scan without staying unlocked forever?
+        # Switch cleanly to auto so the user can inspect and hit Lock Focus again.
+        if cfg.af_mode == "manual":
+            self._focus_locked = False
+            updated = self.live_config.update({"af_mode": "auto"})
+            return self._camera.set_focus("auto", updated.af_range, updated.lens_position)
         return self._camera.trigger_autofocus()
 
     def _run_loop(self) -> None:
@@ -162,6 +200,7 @@ class TrackerEngine:
         ms_ema = 0.0
         last_frame_ts = time.monotonic()
         last_log_ts = time.monotonic()
+        last_meta_ts = 0.0
         frames = 0
         consecutive_read_errors = 0
 
@@ -261,6 +300,12 @@ class TrackerEngine:
             else:
                 overall_state = "SEARCHING"
 
+            if camera.has_autofocus and (ts - last_meta_ts) >= 0.25:
+                last_meta_ts = ts
+                val = camera.get_lens_position()
+                if val is not None:
+                    self._live_lens_position = round(val, 2)
+
             status = {
                 "state": overall_state,
                 "active_count": len(result.tracks),
@@ -274,6 +319,8 @@ class TrackerEngine:
                 "frame_height": self._frame_height,
                 "camera": self._camera_name,
                 "has_autofocus": bool(camera.has_autofocus),
+                "focus_locked": bool(self._focus_locked or cfg.af_mode == "manual"),
+                "lens_position": self._live_lens_position,
                 "stream_clients": clients,
                 "uptime_s": round(ts - self._start_ts, 1),
                 "frames": frames,

@@ -114,17 +114,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--adaptive-block", type=int, default=int(os.getenv("BITTRACKER_ADAPTIVE_BLOCK", "31")), help="Adaptive window size, odd (default: 31)")
     p.add_argument("--fixed-threshold", type=int, default=int(os.getenv("BITTRACKER_FIXED_THRESHOLD", "200")), help="Fixed threshold 0..255 (default: 200)")
     p.add_argument("--detect-scale", type=float, default=float(os.getenv("BITTRACKER_DETECT_SCALE", "1.0")), help="Detection downscale 0.25..1.0 for speed (default: 1.0)")
-    p.add_argument("--min-diameter", type=float, default=float(os.getenv("BITTRACKER_MIN_DIAMETER", "4")), help="Minimum target diameter px (default: 4)")
+    p.add_argument("--blur", type=int, choices=(0, 3, 5), default=int(os.getenv("BITTRACKER_BLUR_KSIZE", "3")), help="Gaussian blur kernel: 0 (off), 3, or 5 (default: 3)")
+    p.add_argument("--min-diameter", type=float, default=float(os.getenv("BITTRACKER_MIN_DIAMETER", "4")), help="Minimum target diameter px, down to 1 (default: 4)")
     p.add_argument("--max-diameter", type=float, default=float(os.getenv("BITTRACKER_MAX_DIAMETER", "80")), help="Maximum target diameter px (default: 80)")
+    p.add_argument("--no-shape-filter", action="store_true", default=os.getenv("BITTRACKER_SHAPE_FILTER", "1") == "0", help="Disable circularity/aspect/extent/solidity gates (for 1-3px targets)")
     p.add_argument("--min-circularity", type=float, default=float(os.getenv("BITTRACKER_MIN_CIRCULARITY", "0.50")), help="Minimum circularity 0..1 (default: 0.50)")
     p.add_argument("--min-contrast", type=float, default=float(os.getenv("BITTRACKER_MIN_CONTRAST", "12")), help="Minimum local contrast (default: 12)")
 
     # Multi-target tracking & trails
+    p.add_argument("--no-kalman", action="store_true", default=os.getenv("BITTRACKER_KALMAN_ENABLED", "1") == "0", help="Disable Kalman smoothing filter (raw sub-pixel tracking)")
     p.add_argument("--max-targets", type=int, default=int(os.getenv("BITTRACKER_MAX_TARGETS", "16")), help="Maximum simultaneous targets (default: 16)")
     p.add_argument("--min-confirm", type=int, default=int(os.getenv("BITTRACKER_MIN_CONFIRM_FRAMES", "2")), help="Consecutive hits to confirm a new track (default: 2)")
     p.add_argument("--max-miss", type=int, default=int(os.getenv("BITTRACKER_MAX_MISS_FRAMES", "6")), help="Missed frames to keep predicting before closing a track (default: 6)")
     p.add_argument("--max-jump", type=float, default=float(os.getenv("BITTRACKER_MAX_JUMP_PX", "150")), help="Max px jump between frames for association (default: 150)")
-    p.add_argument("--trace-min-step", type=float, default=float(os.getenv("BITTRACKER_TRACE_MIN_STEP_PX", "0.75")), help="Min px move before adding a new trace point (default: 0.75)")
+    p.add_argument("--trace-width", type=int, default=int(os.getenv("BITTRACKER_TRACE_WIDTH", "2")), help="Drawn trace line width in pixels, 1..10 (default: 2)")
+    p.add_argument("--trace-min-step", type=float, default=float(os.getenv("BITTRACKER_TRACE_MIN_STEP_PX", "0.75")), help="Min px move before adding a new trace point; 0 logs every move (default: 0.75)")
     p.add_argument("--no-labels", action="store_true", help="Hide #ID/coordinate labels next to targets")
 
     # Logging
@@ -165,15 +169,19 @@ def main(argv: list[str] | None = None) -> int:
         adaptive_c=args.adaptive_c,
         adaptive_block_size=args.adaptive_block,
         fixed_threshold=args.fixed_threshold,
+        blur_ksize=args.blur,
         detect_scale=args.detect_scale,
+        shape_filter=not args.no_shape_filter,
         min_diameter=args.min_diameter,
         max_diameter=args.max_diameter,
         min_circularity=args.min_circularity,
         min_contrast=args.min_contrast,
+        kalman_enabled=not args.no_kalman,
         max_targets=args.max_targets,
         min_confirm_frames=args.min_confirm,
         max_miss_frames=args.max_miss,
         max_jump_px=args.max_jump,
+        trace_width=args.trace_width,
         trace_min_step_px=args.trace_min_step,
         show_labels=not args.no_labels,
         log_interval=args.log_interval,

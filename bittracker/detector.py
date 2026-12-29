@@ -117,43 +117,47 @@ class CircleDetector:
         if not contours:
             return []
 
-        min_d = max(2.0, cfg.min_diameter * size_scale)
+        min_d = max(1.0, cfg.min_diameter * size_scale)
         max_d = max(min_d + 1.0, cfg.max_diameter * size_scale)
         min_area, max_area = area_bounds(min_d, max_d)
         inv_size = 1.0 / max(1e-3, size_scale)
+        use_shape_filter = cfg.shape_filter
 
         candidates: List[Candidate] = []
         for cnt in contours:
+            bx, by, bw, bh = cv2.boundingRect(cnt)
             area = cv2.contourArea(cnt)
+            # OpenCV's Green's-theorem contourArea returns 0 for 1x1/2x1 and 1 for 2x2 blobs.
+            # Use exact foreground pixel count for tiny targets so pixel-level tracking works.
+            if area < 9.0:
+                area = float(cv2.countNonZero(mask[by : by + bh, bx : bx + bw]))
             if area < min_area or area > max_area:
                 continue
 
-            bx, by, bw, bh = cv2.boundingRect(cnt)
             aspect = compute_aspect_ratio(bw, bh)
-            if aspect < cfg.min_aspect_ratio:
-                continue
-
             extent = compute_extent(area, bw, bh)
-            if extent < cfg.min_extent:
-                continue
-
             perim = cv2.arcLength(cnt, True)
             circularity = compute_circularity(area, perim)
-            if circularity < cfg.min_circularity:
-                continue
-
             hull = cv2.convexHull(cnt)
             hull_area = cv2.contourArea(hull)
-            solidity = compute_solidity(area, hull_area)
-            if solidity < cfg.min_solidity:
-                continue
+            solidity = compute_solidity(area, hull_area) if hull_area > 0.0 else 1.0
+
+            if use_shape_filter:
+                if aspect < cfg.min_aspect_ratio:
+                    continue
+                if extent < cfg.min_extent:
+                    continue
+                if circularity < cfg.min_circularity:
+                    continue
+                if solidity < cfg.min_solidity:
+                    continue
 
             eq_diam_work = equivalent_diameter(area)
             eq_diam = eq_diam_work * inv_size
             if eq_diam < cfg.min_diameter or eq_diam > cfg.max_diameter:
                 continue
 
-            pad = max(2, int(round(max(bw, bh) * 0.35)))
+            pad = max(1, int(round(max(bw, bh) * 0.35)))
             rx1 = max(0, bx - pad)
             ry1 = max(0, by - pad)
             rx2 = min(pw, bx + bw + pad)

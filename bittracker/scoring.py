@@ -27,11 +27,10 @@ class Candidate:
 
 
 def area_bounds(min_diameter: float, max_diameter: float) -> Tuple[float, float]:
-    """Compute generous contour-area gates for rasterized circles of varying size."""
-    r_min = max(1.0, min_diameter * 0.5)
-    r_max = max(r_min + 1.0, max_diameter * 0.5)
-    # Quantized small circles (e.g. 6-12px) lose area to pixel rounding; allow margin.
-    min_area = max(4.0, math.pi * r_min * r_min * 0.50)
+    """Compute generous contour-area gates for rasterized circles down to 1px."""
+    r_min = max(0.5, min_diameter * 0.5)
+    r_max = max(r_min + 0.5, max_diameter * 0.5)
+    min_area = 1.0 if min_diameter <= 2.5 else max(1.0, math.pi * r_min * r_min * 0.50)
     max_area = math.pi * r_max * r_max * 1.45
     return (min_area, max_area)
 

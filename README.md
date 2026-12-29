@@ -78,8 +78,11 @@ Pass flags to `./start.sh` or copy `config.env.example` to `config.env`:
 | `--adaptive-c` | `18` | Sensitivity offset for adaptive threshold |
 | `--fixed-threshold` | `200` | Intensity threshold (`0..255`) for `fixed` mode |
 | `--detect-scale` | `1.0` | Downscale factor (`0.25..1.0`) for faster detection on slower Pis |
-| `--min-diameter` / `--max-diameter` | `4` / `80` | Accepted circle diameter range in pixels |
+| `--blur` | `3` | Gaussian blur kernel: `0` (off), `3`, or `5` (use `0` for 1–3 px targets) |
+| `--min-diameter` / `--max-diameter` | `4` / `80` | Accepted circle diameter range in pixels (down to `1`) |
+| `--no-shape-filter` | off | Disable circularity/aspect/extent/solidity gates for tiny 1–3 px dots |
 | `--min-circularity` | `0.50` | Minimum `4π·area/perimeter²` score |
+| `--no-kalman` | off | Disable Kalman smoothing filter (raw sub-pixel coordinates) |
 | `--max-targets` | `16` | Maximum concurrent targets (`1..64`) |
 | `--min-confirm` | `2` | Consecutive detections required before confirming & drawing a track |
 | `--max-miss` | `6` | Frames to predict through brief occlusions before ending a track |
@@ -87,7 +90,8 @@ Pass flags to `./start.sh` or copy `config.env.example` to `config.env`:
 | `--af-mode` | `continuous` | Camera Module 3 autofocus: `continuous`, `auto`, or `manual` |
 | `--af-range` | `full` | Autofocus range: `full`, `macro` (close-up), or `normal` |
 | `--lens-position` | `0.0` | Manual focus in diopters (`1/m`, e.g. `10.0` ≈ 10 cm) when `--af-mode manual` |
-| `--trace-min-step` | `0.75` | Min movement (px) before recording a new trail point |
+| `--trace-width` | `2` | Drawn trail thickness in pixels (`1..10`; `1` = sharp single-pixel line) |
+| `--trace-min-step` | `0.75` | Min movement (px) before recording a new trail point (`0` = every move) |
 | `--no-labels` | off | Hide `#ID` and coordinate text on the video overlay |
 | `--log-interval` | `1.0` | Seconds between console summary lines (`0` disables) |
 
@@ -112,6 +116,7 @@ journalctl -u bittracker -f
 - `POST /api/clear-trace` — Clear drawn trails and trace history
 - `POST /api/reset-tracks` — Reset active track IDs while keeping already-drawn trails
 - `POST /api/autofocus` — Trigger an immediate autofocus scan (Camera Module 3)
+- `POST /api/focus-lock` — Lock current autofocus lens position to manual (`{"locked": true}`) or unlock AF (`{"locked": false}`)
 - `GET /api/health` — Health check
 
 ## Unit Tests

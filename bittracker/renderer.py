@@ -46,6 +46,7 @@ class OverlayRenderer:
         height: int,
         width: int,
         segments: Sequence[TrailSegment],
+        trace_width: int = 2,
     ) -> None:
         """Rasterize newly emitted track line segments onto the persistent trail buffer."""
         if not segments:
@@ -56,15 +57,25 @@ class OverlayRenderer:
         mask = self._trail_mask
         assert layer is not None and mask is not None
 
+        thickness = max(1, min(10, int(trace_width)))
+        line_type = cv2.LINE_8 if thickness == 1 else cv2.LINE_AA
+        dot_radius = max(1, thickness // 2)
+
         for seg in segments:
             p0 = (int(round(seg.x0)), int(round(seg.y0)))
             p1 = (int(round(seg.x1)), int(round(seg.y1)))
             if p0 == p1:
-                cv2.circle(layer, p0, 2, seg.color_bgr, -1, cv2.LINE_AA)
-                cv2.circle(mask, p0, 2, 255, -1, cv2.LINE_AA)
+                if thickness == 1:
+                    x, y = p0
+                    if 0 <= x < width and 0 <= y < height:
+                        layer[y, x] = seg.color_bgr
+                        mask[y, x] = 255
+                else:
+                    cv2.circle(layer, p0, dot_radius, seg.color_bgr, -1, line_type)
+                    cv2.circle(mask, p0, dot_radius, 255, -1, line_type)
             else:
-                cv2.line(layer, p0, p1, seg.color_bgr, 2, cv2.LINE_AA)
-                cv2.line(mask, p0, p1, 255, 2, cv2.LINE_AA)
+                cv2.line(layer, p0, p1, seg.color_bgr, thickness, line_type)
+                cv2.line(mask, p0, p1, 255, thickness, line_type)
 
     def render(
         self,

@@ -48,8 +48,8 @@ class TestConfig(unittest.TestCase):
         cfg = TrackerConfig(
             port=99999,
             adaptive_block_size=30,
-            min_diameter=1.0,
-            max_diameter=1.5,
+            min_diameter=0.5,
+            max_diameter=1.2,
             blur_ksize=4,
             detect_scale=0.1,
             max_targets=500,
@@ -57,9 +57,11 @@ class TestConfig(unittest.TestCase):
             af_mode="invalid",
             af_range="invalid",
             lens_position=99.0,
+            trace_width=25,
         ).clamped()
         self.assertEqual(cfg.port, 65535)
         self.assertEqual(cfg.adaptive_block_size % 2, 1)
+        self.assertEqual(cfg.min_diameter, 1.0)
         self.assertGreater(cfg.max_diameter, cfg.min_diameter)
         self.assertEqual(cfg.blur_ksize, 5)
         self.assertEqual(cfg.detect_scale, 0.25)
@@ -68,6 +70,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.af_mode, "continuous")
         self.assertEqual(cfg.af_range, "full")
         self.assertEqual(cfg.lens_position, 15.0)
+        self.assertEqual(cfg.trace_width, 10)
         self.assertEqual(TrackerConfig().max_jump_px, 150.0)
 
     def test_live_config_update_ignores_unknown_keys(self) -> None:
@@ -128,6 +131,9 @@ class TestScoring(unittest.TestCase):
         self.assertLess(lo, math.pi * 2.5 * 2.5)
         self.assertLess(math.pi * 5.0 * 5.0, hi)
         self.assertLess(math.pi * 20.0 * 20.0, hi)
+        # Pixel-level targets (1x1px) must pass min_area when min_diameter <= 2.5
+        lo_px, _ = area_bounds(1.0, 20.0)
+        self.assertEqual(lo_px, 1.0)
 
     def test_deduplicates_overlapping_candidates(self) -> None:
         a = _cand(100.0, 100.0, d=10.0, score=0.90, polarity="bright")
@@ -205,6 +211,23 @@ class TestMultiTargetAssociation(unittest.TestCase):
         self.assertEqual(ev3.new_segments, [])
         self.assertEqual(mgr.total_confirmed, 0)
 
+    def test_kalman_disabled_uses_exact_raw_coordinates(self) -> None:
+        cfg = TrackerConfig(
+            kalman_enabled=False,
+            shape_filter=False,
+            min_confirm_frames=1,
+            trace_min_step_px=0.0,
+            min_diameter=1.0,
+        ).clamped()
+        mgr = TrackManager()
+        mgr.update([_cand(100.25, 200.5, d=1.5)], 0.0, cfg)
+        ev = mgr.update([_cand(104.75, 199.0, d=1.5)], 0.033, cfg)
+        self.assertEqual(len(ev.active_tracks), 1)
+        tr = ev.active_tracks[0]
+        # Without Kalman smoothing, reported position equals raw detection exactly.
+        self.assertEqual(tr.x, 104.75)
+        self.assertEqual(tr.y, 199.0)
+
 
 class _DummyEngine:
     def __init__(self) -> None:
@@ -252,6 +275,14 @@ class _DummyEngine:
         self.trigger_af_calls += 1
         return True
 
+    def set_focus_lock(self, locked):
+        self.focus_locked = bool(locked)
+        if locked:
+            cfg = self.live_config.update({"af_mode": "manual", "lens_position": 4.2})
+        else:
+            cfg = self.live_config.update({"af_mode": "continuous"})
+        return (True, self.focus_locked, cfg.to_public_dict())
+
 
 class TestHTTPServer(unittest.TestCase):
     def test_page_load_clears_trails_and_serves_offline_ui(self) -> None:
@@ -295,6 +326,31 @@ class TestHTTPServer(unittest.TestCase):
             with urlopen(Request(f"http://127.0.0.1:{port}/api/autofocus", method="POST")) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(engine.trigger_af_calls, 1)
+
+            lock_req = Request(
+                f"http://127.0.0.1:{port}/api/focus-lock",
+                data=json.dumps({"locked": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(lock_req) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(body["ok"])
+                self.assertTrue(body["focus_locked"])
+                self.assertEqual(body["config"]["af_mode"], "manual")
+                self.assertEqual(body["config"]["lens_position"], 4.2)
+
+            unlock_req = Request(
+                f"http://127.0.0.1:{port}/api/focus-lock",
+                data=json.dumps({"locked": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(unlock_req) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(body["ok"])
+                self.assertFalse(body["focus_locked"])
+                self.assertEqual(body["config"]["af_mode"], "continuous")
 
             with urlopen(Request(f"http://127.0.0.1:{port}/api/clear-trace", method="POST")) as resp:
                 self.assertEqual(resp.status, 200)

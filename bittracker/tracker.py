@@ -56,7 +56,7 @@ class MultiTargetTracker:
             events = self._manager.update(candidates, timestamp, cfg)
 
             if events.new_segments:
-                self._renderer.add_segments(fh, fw, events.new_segments)
+                self._renderer.add_segments(fh, fw, events.new_segments, cfg.trace_width)
 
             if events.new_trace_points:
                 self._total_points_drawn += len(events.new_trace_points)

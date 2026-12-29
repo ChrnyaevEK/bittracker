@@ -5,316 +5,59 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>bittracker</title>
   <style>
-    :root {
-      --bg: #0c0f12;
-      --panel: #14191f;
-      --panel-2: #1b222a;
-      --border: #26303b;
-      --text: #e6edf3;
-      --muted: #8b98a8;
-      --green: #4ade80;
-      --amber: #fbbf24;
-      --red: #f87171;
-      --cyan: #22d3ee;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    }
-
-    * { box-sizing: border-box; }
-
-    html, body {
-      margin: 0;
-      padding: 0;
-      height: 100%;
-      background: var(--bg);
-      color: var(--text);
-      font-family: var(--sans);
-      font-size: 13px;
-      line-height: 1.4;
-    }
-
-    .app {
-      display: grid;
-      grid-template-rows: auto auto minmax(0, 1fr) auto;
-      height: 100vh;
-      width: 100vw;
-      overflow: hidden;
-    }
-
-    header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 8px 14px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-      flex-wrap: wrap;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-    }
-
-    .brand-name { font-size: 15px; }
-
-    .status-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 2px 8px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 600;
-      background: var(--panel-2);
-    }
-
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--muted);
-    }
-
-    .state-TRACKING .dot { background: var(--green); }
-    .state-TRACKING { color: var(--green); border-color: rgba(74, 222, 128, 0.35); }
-    .state-PREDICTING .dot { background: var(--amber); }
-    .state-PREDICTING { color: var(--amber); border-color: rgba(251, 191, 36, 0.35); }
-    .state-SEARCHING .dot, .state-OFFLINE .dot { background: var(--red); }
-    .state-SEARCHING, .state-OFFLINE { color: var(--red); border-color: rgba(248, 113, 113, 0.35); }
-
-    .metrics {
-      display: flex;
-      align-items: center;
-      gap: 16px;
-      font-family: var(--mono);
-      font-size: 12px;
-      flex-wrap: wrap;
-    }
-
-    .metric {
-      display: flex;
-      align-items: baseline;
-      gap: 5px;
-      white-space: nowrap;
-    }
-
-    .metric-label {
-      color: var(--muted);
-      font-size: 10px;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-
-    .metric-val { color: var(--text); font-weight: 600; }
-
-    .actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    button, a.btn {
-      appearance: none;
-      background: var(--panel-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      padding: 5px 10px;
-      font-family: var(--sans);
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-      text-decoration: none;
-      line-height: 1.2;
-      white-space: nowrap;
-    }
-
-    button:hover, a.btn:hover { background: #232c36; border-color: #364556; }
-    button:active { transform: translateY(1px); }
-    button.primary { border-color: rgba(34, 211, 238, 0.45); color: var(--cyan); }
-
-    .targets-bar {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 5px 14px;
-      background: #10151a;
-      border-bottom: 1px solid var(--border);
-      min-height: 30px;
-      overflow-x: auto;
-      font-family: var(--mono);
-      font-size: 11px;
-    }
-
-    .targets-empty {
-      color: var(--muted);
-    }
-
-    .target-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 2px 8px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      background: var(--panel);
-      white-space: nowrap;
-    }
-
-    .target-swatch {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      flex-shrink: 0;
-    }
-
-    main {
-      position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: #06080a;
-      overflow: hidden;
-      min-height: 0;
-    }
-
-    #stream {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      display: block;
-      user-select: none;
-    }
-
-    .stream-fallback {
-      position: absolute;
-      inset: 0;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      color: var(--muted);
-      font-family: var(--mono);
-      font-size: 13px;
-      background: rgba(6, 8, 10, 0.85);
-    }
-
-    .stream-fallback.visible { display: flex; }
-
-    .controls {
-      background: var(--panel);
-      border-top: 1px solid var(--border);
-      padding: 8px 14px;
-    }
-
-    .controls.hidden { display: none; }
-
-    .controls-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 14px;
-    }
-
-    .field {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      white-space: nowrap;
-    }
-
-    .field label { color: var(--muted); font-size: 11px; }
-
-    .field select,
-    .field input[type="number"] {
-      background: var(--panel-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      padding: 3px 6px;
-      font-family: var(--mono);
-      font-size: 12px;
-    }
-
-    .field input[type="number"] { width: 54px; }
-    .field input[type="range"] { width: 84px; accent-color: var(--cyan); }
-
-    .field .val {
-      font-family: var(--mono);
-      font-size: 11px;
-      min-width: 28px;
-      color: var(--text);
-    }
-
-    .check {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      color: var(--text);
-      font-size: 12px;
-      cursor: pointer;
-    }
-
-    .check input { accent-color: var(--cyan); margin: 0; }
-
-    .divider {
-      width: 1px;
-      height: 18px;
-      background: var(--border);
-    }
-
-    @media (max-width: 900px) {
-      .app { height: auto; min-height: 100vh; overflow: auto; }
-      main { height: 65vh; }
-      .divider { display: none; }
+    html, body { margin: 0; padding: 0; height: 100%; font-family: monospace; font-size: 13px; }
+    .layout { display: flex; height: 100vh; width: 100vw; }
+    .video { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; position: relative; background: #000; }
+    #stream { width: 100%; height: 100%; object-fit: contain; display: block; }
+    #stream-fallback { display: none; position: absolute; color: #fff; background: #000; padding: 6px 10px; }
+    #stream-fallback.visible { display: block; }
+    .panel { width: 280px; flex-shrink: 0; overflow-y: auto; border-left: 1px solid #999; padding: 8px; box-sizing: border-box; }
+    fieldset { margin: 0 0 8px 0; padding: 6px; }
+    .row { display: flex; justify-content: space-between; align-items: center; margin: 4px 0; gap: 6px; }
+    .row input[type="number"], .row select { width: 100px; }
+    .row input[type="range"] { width: 110px; }
+    #targets-list { margin: 0; padding-left: 16px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+    @media (max-width: 760px) {
+      .layout { flex-direction: column; height: auto; min-height: 100vh; }
+      .video { height: 60vh; }
+      .panel { width: 100%; border-left: 0; border-top: 1px solid #999; }
     }
   </style>
 </head>
 <body>
-  <div class="app">
-    <header>
-      <div class="brand">
-        <span class="brand-name">bittracker</span>
-        <span id="state-badge" class="status-badge state-OFFLINE">
-          <span class="dot"></span>
-          <span id="state-text">CONNECTING</span>
-        </span>
-      </div>
-
-      <div class="metrics">
-        <div class="metric"><span class="metric-label">Active</span><span id="m-active" class="metric-val">0</span></div>
-        <div class="metric"><span class="metric-label">Seen</span><span id="m-total" class="metric-val">0</span></div>
-        <div class="metric"><span class="metric-label">FPS</span><span id="m-fps" class="metric-val">--</span></div>
-        <div class="metric"><span class="metric-label">CV</span><span id="m-cv" class="metric-val">-- ms</span></div>
-        <div class="metric"><span class="metric-label">Pts</span><span id="m-trace" class="metric-val">0</span></div>
-        <div class="metric"><span class="metric-label">Cam</span><span id="m-cam" class="metric-val">--</span></div>
-      </div>
-
-      <div class="actions">
-        <button id="btn-clear" type="button">Clear Tracks</button>
-        <a class="btn" href="/api/trace.csv" download="bittracker-trace.csv">CSV</a>
-        <button id="btn-settings" type="button" class="primary">Tune</button>
-      </div>
-    </header>
-
-    <div id="targets-bar" class="targets-bar">
-      <span class="targets-empty">No active targets — trails stay on screen until page reload or Clear Tracks.</span>
-    </div>
-
-    <main>
-      <img id="stream" src="/stream.mjpg" alt="Live camera stream with persistent multi-target tracks" />
-      <div id="stream-fallback" class="stream-fallback">Stream disconnected — retrying...</div>
+  <div class="layout">
+    <main class="video">
+      <img id="stream" src="/stream.mjpg" alt="Live camera stream" />
+      <div id="stream-fallback">Stream disconnected — retrying...</div>
     </main>
 
-    <section id="controls" class="controls">
-      <div class="controls-row">
-        <div class="field">
+    <aside class="panel">
+      <div><strong>bittracker</strong> — <span id="state-text">CONNECTING</span></div>
+      <div class="actions" style="margin-top:6px;">
+        <button id="btn-clear" type="button">Clear Tracks</button>
+        <a href="/api/trace.csv" download="bittracker-trace.csv"><button type="button">CSV</button></a>
+      </div>
+
+      <fieldset>
+        <legend>Status</legend>
+        <div class="row"><span>Active</span><span id="m-active">0</span></div>
+        <div class="row"><span>Seen</span><span id="m-total">0</span></div>
+        <div class="row"><span>FPS</span><span id="m-fps">--</span></div>
+        <div class="row"><span>CV</span><span id="m-cv">-- ms</span></div>
+        <div class="row"><span>Pts</span><span id="m-trace">0</span></div>
+        <div id="metric-focus" class="row" style="display:none;"><span>Focus</span><span id="m-focus">--</span></div>
+        <div class="row"><span>Cam</span><span id="m-cam">--</span></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Targets</legend>
+        <ul id="targets-list"><li>None</li></ul>
+      </fieldset>
+
+      <fieldset>
+        <legend>Detection</legend>
+        <div class="row">
           <label for="c-polarity">Target</label>
           <select id="c-polarity">
             <option value="bright">Bright</option>
@@ -322,76 +65,86 @@
             <option value="auto">Auto</option>
           </select>
         </div>
-
-        <div class="field">
+        <div class="row">
           <label for="c-thresh-mode">Thresh</label>
           <select id="c-thresh-mode">
             <option value="adaptive">Adaptive</option>
             <option value="fixed">Fixed</option>
           </select>
         </div>
-
-        <div id="wrap-adaptive" class="field">
-          <label for="c-adaptive-c">Sens</label>
+        <div id="wrap-adaptive" class="row">
+          <label for="c-adaptive-c">Sens (<span id="v-adaptive-c">18</span>)</label>
           <input id="c-adaptive-c" type="range" min="4" max="60" step="1" />
-          <span id="v-adaptive-c" class="val">18</span>
         </div>
-
-        <div id="wrap-fixed" class="field" style="display:none;">
-          <label for="c-fixed-thresh">Level</label>
+        <div id="wrap-fixed" class="row" style="display:none;">
+          <label for="c-fixed-thresh">Level (<span id="v-fixed-thresh">200</span>)</label>
           <input id="c-fixed-thresh" type="range" min="10" max="250" step="1" />
-          <span id="v-fixed-thresh" class="val">200</span>
         </div>
-
-        <div class="divider"></div>
-
-        <div class="field">
-          <label for="c-min-d">Min Ø</label>
-          <input id="c-min-d" type="number" min="2" max="200" step="1" />
-        </div>
-
-        <div class="field">
-          <label for="c-max-d">Max Ø</label>
-          <input id="c-max-d" type="number" min="4" max="400" step="1" />
-        </div>
-
-        <div class="field">
-          <label for="c-circ">Circ</label>
-          <input id="c-circ" type="range" min="0.2" max="0.95" step="0.05" />
-          <span id="v-circ" class="val">0.50</span>
-        </div>
-
-        <div class="field">
-          <label for="c-max-targets">Max #</label>
-          <input id="c-max-targets" type="number" min="1" max="64" step="1" />
-        </div>
-
-        <div class="field">
-          <label for="c-max-jump">Jump</label>
-          <input id="c-max-jump" type="number" min="10" max="1500" step="10" style="width:60px;" />
-        </div>
-
-        <div class="field">
-          <label for="c-scale">Scale</label>
-          <select id="c-scale">
-            <option value="1">1.0×</option>
-            <option value="0.75">0.75×</option>
-            <option value="0.5">0.5×</option>
+        <div class="row">
+          <label for="c-blur">Blur</label>
+          <select id="c-blur">
+            <option value="0">Off</option>
+            <option value="3">3x3</option>
+            <option value="5">5x5</option>
           </select>
         </div>
+        <div class="row">
+          <label for="c-min-d">Min Ø (px)</label>
+          <input id="c-min-d" type="number" min="1" max="200" step="0.5" />
+        </div>
+        <div class="row">
+          <label for="c-max-d">Max Ø (px)</label>
+          <input id="c-max-d" type="number" min="2" max="400" step="1" />
+        </div>
+        <div class="row">
+          <label for="c-circ">Circ (<span id="v-circ">0.50</span>)</label>
+          <input id="c-circ" type="range" min="0" max="0.95" step="0.05" />
+        </div>
+        <div class="row">
+          <label for="c-scale">Scale</label>
+          <select id="c-scale">
+            <option value="1">1.0x</option>
+            <option value="0.75">0.75x</option>
+            <option value="0.5">0.5x</option>
+          </select>
+        </div>
+      </fieldset>
 
-        <div class="divider"></div>
+      <fieldset>
+        <legend>Tracking &amp; Trail</legend>
+        <div class="row">
+          <label for="c-max-targets">Max targets</label>
+          <input id="c-max-targets" type="number" min="1" max="64" step="1" />
+        </div>
+        <div class="row">
+          <label for="c-max-jump">Jump (px)</label>
+          <input id="c-max-jump" type="number" min="10" max="1500" step="10" />
+        </div>
+        <div class="row">
+          <label for="c-trace-width">Trace width</label>
+          <input id="c-trace-width" type="number" min="1" max="10" step="1" />
+        </div>
+        <div class="row">
+          <label for="c-trace-step">Min step (px)</label>
+          <input id="c-trace-step" type="number" min="0" max="10" step="0.25" />
+        </div>
+        <div><label><input id="c-kalman" type="checkbox" /> Kalman filter</label></div>
+        <div><label><input id="c-shape" type="checkbox" /> Shape filter</label></div>
+        <div><label><input id="c-show-trace" type="checkbox" /> Show trails</label></div>
+        <div><label><input id="c-show-labels" type="checkbox" /> Show labels</label></div>
+      </fieldset>
 
-        <div class="field">
-          <label for="c-af-mode">AF</label>
+      <fieldset>
+        <legend>Focus</legend>
+        <div class="row">
+          <label for="c-af-mode">Mode</label>
           <select id="c-af-mode">
-            <option value="continuous">Cont</option>
-            <option value="auto">Auto</option>
+            <option value="continuous">Continuous AF</option>
+            <option value="auto">Single AF</option>
             <option value="manual">Manual</option>
           </select>
         </div>
-
-        <div id="wrap-af-range" class="field">
+        <div id="wrap-af-range" class="row">
           <label for="c-af-range">Range</label>
           <select id="c-af-range">
             <option value="full">Full</option>
@@ -399,21 +152,20 @@
             <option value="normal">Normal</option>
           </select>
         </div>
-
-        <div id="wrap-lens" class="field" style="display:none;">
+        <div id="wrap-lens" class="row" style="display:none;">
           <label for="c-lens">Lens</label>
-          <input id="c-lens" type="range" min="0" max="15" step="0.25" />
-          <span id="v-lens" class="val">0.0</span>
+          <input id="c-lens" type="range" min="0" max="15" step="0.1" />
         </div>
-
-        <button id="btn-refocus" type="button">Refocus</button>
-
-        <div class="divider"></div>
-
-        <label class="check"><input id="c-show-trace" type="checkbox" /> Trails</label>
-        <label class="check"><input id="c-show-labels" type="checkbox" /> Labels</label>
-      </div>
-    </section>
+        <div id="wrap-lens-val" class="row" style="display:none;">
+          <span>Position</span>
+          <span id="v-lens">0.0 D</span>
+        </div>
+        <div class="actions" style="margin-top:6px; margin-bottom:0;">
+          <button id="btn-refocus" type="button">Refocus</button>
+          <button id="btn-focus-lock" type="button">Lock Focus</button>
+        </div>
+      </fieldset>
+    </aside>
   </div>
 
   <script>
@@ -424,10 +176,11 @@
 
       const streamImg = el("stream");
       const streamFallback = el("stream-fallback");
-      const controlsPanel = el("controls");
-      const stateBadge = el("state-badge");
       const stateText = el("state-text");
-      const targetsBar = el("targets-bar");
+      const targetsList = el("targets-list");
+      const btnFocusLock = el("btn-focus-lock");
+      let focusLocked = false;
+      let retryTimer = null;
 
       const metrics = {
         active: el("m-active"),
@@ -435,6 +188,8 @@
         fps: el("m-fps"),
         cv: el("m-cv"),
         trace: el("m-trace"),
+        focusWrap: el("metric-focus"),
+        focus: el("m-focus"),
         cam: el("m-cam"),
       };
 
@@ -443,80 +198,92 @@
         thresh_mode: el("c-thresh-mode"),
         adaptive_c: el("c-adaptive-c"),
         fixed_threshold: el("c-fixed-thresh"),
+        blur_ksize: el("c-blur"),
         min_diameter: el("c-min-d"),
         max_diameter: el("c-max-d"),
         min_circularity: el("c-circ"),
+        detect_scale: el("c-scale"),
         max_targets: el("c-max-targets"),
         max_jump_px: el("c-max-jump"),
-        detect_scale: el("c-scale"),
+        trace_width: el("c-trace-width"),
+        trace_min_step_px: el("c-trace-step"),
+        kalman_enabled: el("c-kalman"),
+        shape_filter: el("c-shape"),
+        show_trace: el("c-show-trace"),
+        show_labels: el("c-show-labels"),
         af_mode: el("c-af-mode"),
         af_range: el("c-af-range"),
         lens_position: el("c-lens"),
-        show_trace: el("c-show-trace"),
-        show_labels: el("c-show-labels"),
       };
 
       const wrapAdaptive = el("wrap-adaptive");
       const wrapFixed = el("wrap-fixed");
       const wrapAfRange = el("wrap-af-range");
       const wrapLens = el("wrap-lens");
+      const wrapLensVal = el("wrap-lens-val");
       const valAdaptive = el("v-adaptive-c");
       const valFixed = el("v-fixed-thresh");
       const valCirc = el("v-circ");
       const valLens = el("v-lens");
-
-      let retryTimer = null;
 
       function scheduleStreamRetry() {
         if (retryTimer) return;
         streamFallback.classList.add("visible");
         retryTimer = setTimeout(() => {
           retryTimer = null;
-          // Reconnect without reset=1 so existing persistent trails stay drawn.
           streamImg.src = "/stream.mjpg?t=" + Date.now();
         }, 1200);
       }
 
-      streamImg.addEventListener("load", () => {
-        streamFallback.classList.remove("visible");
-      });
-
+      streamImg.addEventListener("load", () => streamFallback.classList.remove("visible"));
       streamImg.addEventListener("error", scheduleStreamRetry);
 
+      function formatLens(d) {
+        const val = Number(d ?? 0);
+        if (val < 0.05) return val.toFixed(1) + " D (inf)";
+        return val.toFixed(1) + " D (~" + Math.round(100 / val) + " cm)";
+      }
+
+      function syncFocusLockButton(locked) {
+        focusLocked = Boolean(locked);
+        btnFocusLock.textContent = focusLocked ? "Unlock AF" : "Lock Focus";
+      }
+
       function renderTargets(targets) {
-        targetsBar.textContent = "";
+        targetsList.textContent = "";
         if (!Array.isArray(targets) || targets.length === 0) {
-          const span = document.createElement("span");
-          span.className = "targets-empty";
-          span.textContent = "No active targets — drawn trails stay on stream until page reload or Clear Tracks.";
-          targetsBar.appendChild(span);
+          const li = document.createElement("li");
+          li.textContent = "None";
+          targetsList.appendChild(li);
           return;
         }
         for (const t of targets) {
-          const chip = document.createElement("span");
-          chip.className = "target-chip";
-          const sw = document.createElement("span");
-          sw.className = "target-swatch";
-          sw.style.background = t.color || "#4ade80";
-          const txt = document.createElement("span");
-          txt.textContent = "#" + t.id + " (" + t.x.toFixed(1) + "," + t.y.toFixed(1) + ") Ø" + t.diameter.toFixed(1) + "px";
-          chip.appendChild(sw);
-          chip.appendChild(txt);
-          targetsBar.appendChild(chip);
+          const li = document.createElement("li");
+          li.textContent = "#" + t.id + " (" + t.x.toFixed(1) + ", " + t.y.toFixed(1) + ") d=" + t.diameter.toFixed(1) + "px";
+          targetsList.appendChild(li);
         }
       }
 
       function renderStatus(s) {
         if (!s || !s.state) return;
-        stateBadge.className = "status-badge state-" + s.state;
         stateText.textContent = s.state;
-
         metrics.active.textContent = String(s.active_count ?? 0);
         metrics.total.textContent = String(s.total_tracks ?? 0);
-        metrics.fps.textContent = (s.fps !== undefined) ? s.fps.toFixed(1) : "--";
-        metrics.cv.textContent = (s.process_ms !== undefined) ? s.process_ms.toFixed(2) + " ms" : "-- ms";
+        metrics.fps.textContent = s.fps !== undefined ? s.fps.toFixed(1) : "--";
+        metrics.cv.textContent = s.process_ms !== undefined ? s.process_ms.toFixed(2) + " ms" : "-- ms";
         metrics.trace.textContent = String(s.trace_count ?? 0);
         metrics.cam.textContent = s.frame_width ? (s.frame_width + "x" + s.frame_height) : "--";
+
+        if (s.has_autofocus) {
+          metrics.focusWrap.style.display = "flex";
+          const suffix = s.focus_locked ? " [LOCKED]" : "";
+          metrics.focus.textContent = (s.lens_position !== null && s.lens_position !== undefined)
+            ? formatLens(s.lens_position) + suffix
+            : (s.focus_locked ? "LOCKED" : "AUTO");
+          if (s.focus_locked !== undefined) syncFocusLockButton(s.focus_locked);
+        } else {
+          metrics.focusWrap.style.display = "none";
+        }
         renderTargets(s.targets);
       }
 
@@ -530,6 +297,8 @@
         const isManual = inputs.af_mode.value === "manual";
         wrapAfRange.style.display = isManual ? "none" : "flex";
         wrapLens.style.display = isManual ? "flex" : "none";
+        wrapLensVal.style.display = isManual ? "flex" : "none";
+        syncFocusLockButton(isManual);
       }
 
       function applyConfigToUI(cfg) {
@@ -540,19 +309,24 @@
         valAdaptive.textContent = String(cfg.adaptive_c);
         inputs.fixed_threshold.value = cfg.fixed_threshold;
         valFixed.textContent = String(cfg.fixed_threshold);
+        inputs.blur_ksize.value = String(cfg.blur_ksize ?? 3);
         inputs.min_diameter.value = cfg.min_diameter;
         inputs.max_diameter.value = cfg.max_diameter;
         inputs.min_circularity.value = cfg.min_circularity;
         valCirc.textContent = Number(cfg.min_circularity).toFixed(2);
+        inputs.detect_scale.value = String(cfg.detect_scale);
         inputs.max_targets.value = cfg.max_targets;
         inputs.max_jump_px.value = cfg.max_jump_px;
-        inputs.detect_scale.value = String(cfg.detect_scale);
+        inputs.trace_width.value = cfg.trace_width ?? 2;
+        inputs.trace_min_step_px.value = cfg.trace_min_step_px ?? 0.75;
+        inputs.kalman_enabled.checked = cfg.kalman_enabled !== false;
+        inputs.shape_filter.checked = cfg.shape_filter !== false;
+        inputs.show_trace.checked = Boolean(cfg.show_trace);
+        inputs.show_labels.checked = Boolean(cfg.show_labels);
         inputs.af_mode.value = cfg.af_mode || "continuous";
         inputs.af_range.value = cfg.af_range || "full";
         inputs.lens_position.value = cfg.lens_position ?? 0;
-        valLens.textContent = Number(cfg.lens_position ?? 0).toFixed(1);
-        inputs.show_trace.checked = Boolean(cfg.show_trace);
-        inputs.show_labels.checked = Boolean(cfg.show_labels);
+        valLens.textContent = formatLens(cfg.lens_position ?? 0);
         syncThreshVisibility();
         syncFocusVisibility();
       }
@@ -586,39 +360,46 @@
       }
 
       el("btn-clear").addEventListener("click", () => postJSON("/api/clear-trace", { reset_tracks: true }));
-      el("btn-settings").addEventListener("click", () => controlsPanel.classList.toggle("hidden"));
 
       inputs.polarity.addEventListener("change", () => patchConfig({ polarity: inputs.polarity.value }));
       inputs.thresh_mode.addEventListener("change", () => {
         syncThreshVisibility();
         patchConfig({ thresh_mode: inputs.thresh_mode.value });
       });
-
       inputs.adaptive_c.addEventListener("input", () => { valAdaptive.textContent = inputs.adaptive_c.value; });
       inputs.adaptive_c.addEventListener("change", () => patchConfig({ adaptive_c: Number(inputs.adaptive_c.value) }));
-
       inputs.fixed_threshold.addEventListener("input", () => { valFixed.textContent = inputs.fixed_threshold.value; });
       inputs.fixed_threshold.addEventListener("change", () => patchConfig({ fixed_threshold: Number(inputs.fixed_threshold.value) }));
-
+      inputs.blur_ksize.addEventListener("change", () => patchConfig({ blur_ksize: Number(inputs.blur_ksize.value) }));
       inputs.min_diameter.addEventListener("change", () => patchConfig({ min_diameter: Number(inputs.min_diameter.value) }));
       inputs.max_diameter.addEventListener("change", () => patchConfig({ max_diameter: Number(inputs.max_diameter.value) }));
-
       inputs.min_circularity.addEventListener("input", () => { valCirc.textContent = Number(inputs.min_circularity.value).toFixed(2); });
       inputs.min_circularity.addEventListener("change", () => patchConfig({ min_circularity: Number(inputs.min_circularity.value) }));
-
+      inputs.detect_scale.addEventListener("change", () => patchConfig({ detect_scale: Number(inputs.detect_scale.value) }));
       inputs.max_targets.addEventListener("change", () => patchConfig({ max_targets: Number(inputs.max_targets.value) }));
       inputs.max_jump_px.addEventListener("change", () => patchConfig({ max_jump_px: Number(inputs.max_jump_px.value) }));
-      inputs.detect_scale.addEventListener("change", () => patchConfig({ detect_scale: Number(inputs.detect_scale.value) }));
+      inputs.trace_width.addEventListener("change", () => patchConfig({ trace_width: Number(inputs.trace_width.value) }));
+      inputs.trace_min_step_px.addEventListener("change", () => patchConfig({ trace_min_step_px: Number(inputs.trace_min_step_px.value) }));
+      inputs.kalman_enabled.addEventListener("change", () => patchConfig({ kalman_enabled: inputs.kalman_enabled.checked }));
+      inputs.shape_filter.addEventListener("change", () => patchConfig({ shape_filter: inputs.shape_filter.checked }));
+      inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
+      inputs.show_labels.addEventListener("change", () => patchConfig({ show_labels: inputs.show_labels.checked }));
       inputs.af_mode.addEventListener("change", () => {
         syncFocusVisibility();
         patchConfig({ af_mode: inputs.af_mode.value });
       });
       inputs.af_range.addEventListener("change", () => patchConfig({ af_range: inputs.af_range.value }));
-      inputs.lens_position.addEventListener("input", () => { valLens.textContent = Number(inputs.lens_position.value).toFixed(1); });
-      inputs.lens_position.addEventListener("change", () => patchConfig({ lens_position: Number(inputs.lens_position.value) }));
-      el("btn-refocus").addEventListener("click", () => postJSON("/api/autofocus"));
-      inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
-      inputs.show_labels.addEventListener("change", () => patchConfig({ show_labels: inputs.show_labels.checked }));
+      inputs.lens_position.addEventListener("input", () => { valLens.textContent = formatLens(inputs.lens_position.value); });
+      inputs.lens_position.addEventListener("change", () => patchConfig({ af_mode: "manual", lens_position: Number(inputs.lens_position.value) }));
+
+      el("btn-refocus").addEventListener("click", async () => {
+        const res = await postJSON("/api/autofocus");
+        if (res && res.config) applyConfigToUI(res.config);
+      });
+      btnFocusLock.addEventListener("click", async () => {
+        const res = await postJSON("/api/focus-lock", { locked: !focusLocked });
+        if (res && res.config) applyConfigToUI(res.config);
+      });
 
       function startPolling() {
         setInterval(async () => {
@@ -626,7 +407,6 @@
             const res = await fetch("/api/status", { cache: "no-store" });
             if (res.ok) renderStatus(await res.json());
           } catch {
-            stateBadge.className = "status-badge state-OFFLINE";
             stateText.textContent = "OFFLINE";
           }
         }, 250);
@@ -642,7 +422,6 @@
           }
         };
         es.onerror = () => {
-          stateBadge.className = "status-badge state-OFFLINE";
           stateText.textContent = "RECONNECTING";
         };
       } else {

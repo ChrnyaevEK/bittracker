@@ -193,10 +193,11 @@ class TrackManager:
         dt = 0.033 if self._last_ts is None else max(1e-3, min(0.5, timestamp - self._last_ts))
         self._last_ts = timestamp
 
-        # 1. Predict all existing tracks forward
-        for tr in self._tracks:
-            tr.kalman.set_noise(cfg.process_noise, cfg.measurement_noise)
-            tr.kalman.predict(dt)
+        # 1. Predict all existing tracks forward (skip smoothing prediction when Kalman disabled)
+        if cfg.kalman_enabled:
+            for tr in self._tracks:
+                tr.kalman.set_noise(cfg.process_noise, cfg.measurement_noise)
+                tr.kalman.predict(dt)
 
         # 2. Match detected circles to existing tracks
         matches, unmatched_tracks, unmatched_cands = match_tracks_to_candidates(
@@ -214,7 +215,14 @@ class TrackManager:
         for ti, ci in matches:
             tr = self._tracks[ti]
             cand = candidates[ci]
-            fx, fy = tr.kalman.update(cand.cx, cand.cy)
+            if cfg.kalman_enabled:
+                fx, fy = tr.kalman.update(cand.cx, cand.cy)
+            else:
+                prev_x, prev_y = tr.kalman.position
+                fx, fy = cand.cx, cand.cy
+                tr.kalman.reset(fx, fy)
+                tr.kalman.vx = (fx - prev_x) / dt
+                tr.kalman.vy = (fy - prev_y) / dt
             tr.diameter = cand.diameter
             tr.width = cand.width
             tr.height = cand.height

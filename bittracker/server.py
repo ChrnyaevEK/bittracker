@@ -163,7 +163,17 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/autofocus":
             ok = self.engine.trigger_autofocus()
-            self._send_json(HTTPStatus.OK, {"ok": ok})
+            self._send_json(HTTPStatus.OK, {"ok": ok, "config": self.engine.live_config.snapshot().to_public_dict()})
+            return
+
+        if path == "/api/focus-lock":
+            try:
+                body = self._read_json_body()
+                locked = bool(body.get("locked", True))
+                ok, is_locked, cfg_dict = self.engine.set_focus_lock(locked)
+                self._send_json(HTTPStatus.OK, {"ok": ok, "focus_locked": is_locked, "config": cfg_dict})
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
         if path == "/api/config":

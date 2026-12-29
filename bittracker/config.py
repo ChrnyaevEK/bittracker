@@ -46,6 +46,7 @@ class TrackerConfig:
     detect_scale: float = 1.0  # 0.5..1.0 downscale factor for faster full-frame detection
 
     # Shape & size gates (diameter in full-resolution pixels)
+    shape_filter: bool = True  # False disables circularity/aspect/extent/solidity rejection (best for 1-3px dots)
     min_diameter: float = 4.0
     max_diameter: float = 80.0
     min_circularity: float = 0.50
@@ -55,6 +56,7 @@ class TrackerConfig:
     min_contrast: float = 12.0
 
     # Multi-target tracking
+    kalman_enabled: bool = True  # False disables smoothing filter for raw pixel/sub-pixel tracking
     max_targets: int = 16
     min_confirm_frames: int = 2  # consecutive hits before confirming a new target & drawing trail
     max_miss_frames: int = 6  # predict briefly through occlusions before closing an active track
@@ -63,7 +65,8 @@ class TrackerConfig:
     measurement_noise: float = 1.5  # Kalman measurement variance (px^2)
 
     # Persistent trail & overlays
-    trace_min_step_px: float = 0.75  # minimum movement before recording a new CSV point
+    trace_width: int = 2  # line thickness in pixels (1..10; 1 = crisp pixel-level trail)
+    trace_min_step_px: float = 0.75  # minimum movement before recording a new CSV point (0 = every move)
     max_trace_points: int = 200000  # generous cap for CSV/JSON export history
     show_overlay: bool = True
     show_trace: bool = True
@@ -109,12 +112,12 @@ class TrackerConfig:
         else:
             c.blur_ksize = 5
 
-        c.min_diameter = max(2.0, min(400.0, float(c.min_diameter)))
-        c.max_diameter = max(c.min_diameter + 2.0, min(600.0, float(c.max_diameter)))
-        c.min_circularity = max(0.1, min(0.98, float(c.min_circularity)))
-        c.min_aspect_ratio = max(0.2, min(1.0, float(c.min_aspect_ratio)))
-        c.min_extent = max(0.1, min(0.95, float(c.min_extent)))
-        c.min_solidity = max(0.2, min(1.0, float(c.min_solidity)))
+        c.min_diameter = max(1.0, min(400.0, float(c.min_diameter)))
+        c.max_diameter = max(c.min_diameter + 1.0, min(600.0, float(c.max_diameter)))
+        c.min_circularity = max(0.0, min(0.98, float(c.min_circularity)))
+        c.min_aspect_ratio = max(0.0, min(1.0, float(c.min_aspect_ratio)))
+        c.min_extent = max(0.0, min(0.95, float(c.min_extent)))
+        c.min_solidity = max(0.0, min(1.0, float(c.min_solidity)))
         c.min_contrast = max(0.0, min(200.0, float(c.min_contrast)))
 
         c.max_targets = max(1, min(64, int(c.max_targets)))
@@ -124,6 +127,7 @@ class TrackerConfig:
         c.process_noise = max(1.0, min(5000.0, float(c.process_noise)))
         c.measurement_noise = max(0.05, min(100.0, float(c.measurement_noise)))
 
+        c.trace_width = max(1, min(10, int(c.trace_width)))
         c.trace_min_step_px = max(0.0, min(20.0, float(c.trace_min_step_px)))
         c.max_trace_points = max(100, min(1_000_000, int(c.max_trace_points)))
         c.log_interval = max(0.0, min(60.0, float(c.log_interval)))
@@ -145,17 +149,20 @@ LIVE_CONFIG_KEYS = {
     "detect_scale",
     "min_diameter",
     "max_diameter",
+    "shape_filter",
     "min_circularity",
     "min_aspect_ratio",
     "min_extent",
     "min_solidity",
     "min_contrast",
+    "kalman_enabled",
     "max_targets",
     "min_confirm_frames",
     "max_miss_frames",
     "max_jump_px",
     "process_noise",
     "measurement_noise",
+    "trace_width",
     "trace_min_step_px",
     "show_overlay",
     "show_trace",

@@ -25,6 +25,12 @@ class BaseCamera:
     def trigger_autofocus(self) -> bool:
         return False
 
+    def get_lens_position(self) -> Optional[float]:
+        return None
+
+    def lock_focus(self, fallback_pos: float = 0.0) -> Tuple[bool, float]:
+        return (False, float(fallback_pos))
+
     def close(self) -> None:
         pass
 
@@ -56,6 +62,7 @@ class Picamera2Backend(BaseCamera):
         self._height = int(height)
         self._flip_h = flip_h
         self._flip_v = flip_v
+        self._last_lens_position: Optional[float] = None
 
         transform = libcamera.Transform(
             hflip=1 if flip_h else 0,
@@ -120,13 +127,39 @@ class Picamera2Backend(BaseCamera):
         try:
             self._picam2.set_controls(ctrl)
             if mode == "manual":
-                log.info("Focus set: mode=manual, lens_position=%.2f diopters", ctrl["LensPosition"])
+                self._last_lens_position = float(ctrl["LensPosition"])
+                dist = "∞" if self._last_lens_position < 0.05 else f"~{100.0 / self._last_lens_position:.0f}cm"
+                log.info("Focus set: mode=manual, lens=%.2f D (%s)", self._last_lens_position, dist)
             else:
                 log.info("Autofocus set: mode=%s, range=%s, speed=fast", mode, rng)
             return True
         except Exception as exc:
             log.warning("Failed to apply focus controls (%s): %s", ctrl, exc)
             return False
+
+    def get_lens_position(self) -> Optional[float]:
+        if not self.has_autofocus:
+            return None
+        try:
+            meta = self._picam2.capture_metadata()
+            val = meta.get("LensPosition") if isinstance(meta, dict) else None
+            if val is not None:
+                self._last_lens_position = max(0.0, min(15.0, float(val)))
+        except Exception as exc:
+            log.debug("Unable to read LensPosition metadata: %s", exc)
+        return self._last_lens_position
+
+    def lock_focus(self, fallback_pos: float = 0.0) -> Tuple[bool, float]:
+        if not self.has_autofocus:
+            return (False, float(fallback_pos))
+        current = self.get_lens_position()
+        pos = fallback_pos if current is None else current
+        pos = round(max(0.0, min(15.0, float(pos))), 2)
+        ok = self.set_focus("manual", "full", pos)
+        if ok:
+            dist = "∞" if pos < 0.05 else f"~{100.0 / pos:.0f}cm"
+            log.info("FOCUS LOCKED at %.2f D (%s)", pos, dist)
+        return (ok, pos)
 
     def trigger_autofocus(self) -> bool:
         if not self.has_autofocus:
