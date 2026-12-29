@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import socket
+import subprocess
 import sys
 import threading
 
@@ -16,16 +17,28 @@ from .engine import TrackerEngine
 from .server import create_server
 
 
-def _detect_local_ip() -> str:
+def _detect_local_ips() -> list[str]:
+    ips: list[str] = []
+    # Works offline even without a default gateway (e.g. Wi-Fi AP / isolated LAN).
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.settimeout(0.1)
-        sock.connect(("10.255.255.255", 1))
-        ip = sock.getsockname()[0]
-        sock.close()
-        return ip
+        out = subprocess.check_output(["hostname", "-I"], text=True, timeout=1.0).strip()
+        for token in out.split():
+            if "." in token and not token.startswith("127.") and token not in ips:
+                ips.append(token)
     except Exception:
-        return "localhost"
+        pass
+    if not ips:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(0.1)
+            sock.connect(("10.255.255.255", 1))
+            ip = sock.getsockname()[0]
+            sock.close()
+            if ip and not ip.startswith("127."):
+                ips.append(ip)
+        except Exception:
+            pass
+    return ips or ["127.0.0.1"]
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -155,11 +168,14 @@ def main(argv: list[str] | None = None) -> int:
         engine.stop()
         return 1
 
-    lan_ip = _detect_local_ip()
+    local_ips = _detect_local_ips()
     user = os.getenv("USER", "pi")
     host_name = socket.gethostname()
-    log.info("Web interface : http://%s:%d", lan_ip, cfg.port)
-    log.info("SSH forward   : ssh -L %d:127.0.0.1:%d %s@%s", cfg.port, cfg.port, user, host_name)
+    log.info("Listening on  : %s:%d", cfg.host, cfg.port)
+    for ip in local_ips:
+        log.info("Web interface : http://%s:%d", ip, cfg.port)
+    log.info("mDNS address  : http://%s.local:%d", host_name, cfg.port)
+    log.info("SSH forward   : ssh -L %d:127.0.0.1:%d %s@%s", cfg.port, cfg.port, user, local_ips[0])
     log.info("Press Ctrl+C to stop.")
 
     shutdown_event = threading.Event()

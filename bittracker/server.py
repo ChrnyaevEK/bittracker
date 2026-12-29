@@ -9,6 +9,7 @@ import io
 import json
 import logging
 from pathlib import Path
+import socket
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -23,10 +24,17 @@ class BittrackerHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address, handler_class, engine) -> None:
+    def __init__(self, server_address, handler_class, engine, address_family=socket.AF_INET) -> None:
         self.engine = engine
+        self.address_family = address_family
         self._index_bytes = INDEX_HTML_PATH.read_bytes()
         super().__init__(server_address, handler_class)
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6 and hasattr(socket, "IPV6_V6ONLY"):
+            # Accept both IPv6 (e.g. raspberrypi.local) and IPv4 (e.g. wlan0 IP) clients.
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
 
 
 class BittrackerRequestHandler(BaseHTTPRequestHandler):
@@ -203,6 +211,7 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
+            self.close_connection = True
             self.engine.remove_stream_client()
 
     def _handle_sse(self) -> None:
@@ -221,7 +230,18 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                 time.sleep(0.10)  # ~10 Hz telemetry
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
+        finally:
+            self.close_connection = True
 
 
 def create_server(host: str, port: int, engine) -> BittrackerHTTPServer:
-    return BittrackerHTTPServer((host, port), BittrackerRequestHandler, engine)
+    bind_host = (host or "0.0.0.0").strip()
+    if bind_host in ("0.0.0.0", "::", ""):
+        # Try dual-stack IPv6 (:: with IPV6_V6ONLY=0) first so both IPv4 Wi-Fi IPs
+        # and IPv6 mDNS names (e.g. raspberrypi.local) work; fall back to IPv4.
+        try:
+            return BittrackerHTTPServer(("::", port), BittrackerRequestHandler, engine, socket.AF_INET6)
+        except OSError:
+            return BittrackerHTTPServer(("0.0.0.0", port), BittrackerRequestHandler, engine, socket.AF_INET)
+    family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
+    return BittrackerHTTPServer((bind_host, port), BittrackerRequestHandler, engine, family)
