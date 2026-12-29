@@ -39,8 +39,8 @@ if getent group video >/dev/null 2>&1; then
   fi
 fi
 
-# Make launch script executable.
-chmod +x "$SCRIPT_DIR/start.sh" "$SCRIPT_DIR/install.sh"
+# Make launch and stop scripts executable.
+chmod +x "$SCRIPT_DIR/start.sh" "$SCRIPT_DIR/stop.sh" "$SCRIPT_DIR/install.sh"
 
 # Create local config.env only if user doesn't have one yet.
 if [ ! -f "$SCRIPT_DIR/config.env" ] && [ -f "$SCRIPT_DIR/config.env.example" ]; then

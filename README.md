@@ -27,7 +27,7 @@ Clean, single-responsibility modules inside `bittracker/`:
 ```bash
 git clone https://github.com/ChrnyaevEK/bittracker.git
 cd bittracker
-chmod +x install.sh start.sh
+chmod +x install.sh start.sh stop.sh
 ./install.sh
 ```
 
@@ -37,6 +37,12 @@ chmod +x install.sh start.sh
 
 ```bash
 ./start.sh
+```
+
+To stop it cleanly (from the same or another SSH session, or as a systemd service):
+
+```bash
+./stop.sh
 ```
 
 To test without a camera (renders 3 moving circular targets of varying sizes, one cycling on/off to show persistent trails, plus a rectangular distractor):
