@@ -9,7 +9,7 @@ Detects and tracks every matching circular target in view (tuned for ~10×10 px 
 Clean, single-responsibility modules inside `bittracker/`:
 
 - `config.py` — Thread-safe `TrackerConfig` / `LiveConfig` with validation and bounds clamping
-- `camera.py` — `Picamera2` (`YUV420` zero-copy Y-plane), V4L2 USB (`MJPG`), video file, and multi-target synthetic test source
+- `camera.py` — Native Raspberry Pi Camera Module 3 (`IMX708`) backend via `Picamera2` (`YUV420` zero-copy Y-plane, autofocus/lock, hardware ISP `ScalerCrop`)
 - `scoring.py` — Pure-Python geometric circle metrics (`circularity`, `aspect_ratio`, `extent`, `solidity`), scoring, and overlap deduplication
 - `detector.py` — OpenCV classical circle detector (adaptive/fixed threshold, bright/dark/auto polarity, sub-pixel intensity-weighted centroid, optional downscaling)
 - `kalman.py` — Lightweight pure-Python 2D constant-velocity Kalman filter (`[x, y, vx, vy]`)
@@ -31,7 +31,7 @@ chmod +x install.sh start.sh stop.sh
 ./install.sh
 ```
 
-`install.sh` installs precompiled Linux packages via `apt` (`python3`, `python3-opencv`, `python3-numpy`, `v4l-utils`, and `python3-picamera2` when available). After installation, **no internet connection is needed**.
+`install.sh` installs precompiled Linux packages via `apt` (`python3`, `python3-opencv`, `python3-numpy`, and `python3-picamera2`). After installation, **no internet connection is needed**.
 
 ### 2. Run (offline over SSH)
 
@@ -43,12 +43,6 @@ To stop it cleanly (from the same or another SSH session, or as a systemd servic
 
 ```bash
 ./stop.sh
-```
-
-To test without a camera (renders 3 moving circular targets of varying sizes, one cycling on/off to show persistent trails, plus a rectangular distractor):
-
-```bash
-./start.sh --source synthetic
 ```
 
 ### 3. Monitor in Browser
@@ -68,12 +62,12 @@ Pass flags to `./start.sh` or copy `config.env.example` to `config.env`:
 
 | Flag | Default | Description |
 |---|---|---|
-| `--source` | `auto` | `auto` (Picamera2 → V4L2), `picamera`, `v4l2`, `video`, or `synthetic` |
-| `--device` | `0` | V4L2 device index/path or video file path |
-| `--width` / `--height` | `640` / `480` | Capture resolution |
+| `--width` / `--height` | `640` / `480` | Base capture resolution |
 | `--fps` | `30` | Target camera capture FPS |
+| `--no-video` | off | Disable MJPEG video/JPEG encoding and stream trace-only SSE at max camera rate |
 | `--stream-fps` | `20` | Max MJPEG browser preview FPS |
-| `--zoom` | `1.0` | Crop zoom (`1.0..8.0`) — cuts visible area before CV & JPEG encoding to boost FPS |
+| `--settings-file` | `settings.json` | JSON file used by **Save** to persist settings across restarts |
+| `--zoom` | `1.0` | Direct ISP `ScalerCrop` zoom (`1.0..8.0`) — shrinks output & CV/JPEG work to boost FPS |
 | `--pan-x` / `--pan-y` | `0.5` / `0.5` | Normalized crop center (`0.0..1.0`) when `--zoom > 1.0` |
 | `--polarity` | `bright` | `bright`, `dark`, or `auto` |
 | `--thresh-mode` | `adaptive` | `adaptive` (robust to uneven light) or `fixed` |
@@ -110,9 +104,9 @@ journalctl -u bittracker -f
 
 - `GET /` — Offline pure HTML UI (reloading clears persistent trails and restarts tracking cleanly)
 - `GET /stream.mjpg` — Live MJPEG stream with persistent trails and active target markers
-- `GET /api/events` — Server-Sent Events (~10 Hz multi-target telemetry)
-- `GET /api/status` — Latest tracking state JSON (`targets[]`, counts, FPS, CV time)
 - `GET /api/config` / `POST /api/config` — Read or live-update tracking parameters
+- `POST /api/save-settings` — Save current live settings to `settings.json` (auto-loaded on restart)
+- `GET /api/events` — Server-Sent Events (~10 Hz with video on; **every tracked frame at max frequency** when `video_enabled=false`, including new trail segments)
 - `GET /api/trace` — Recorded trace history JSON (`?limit=N` optional)
 - `GET /api/trace.csv` — Download CSV (`track_id,time_s,x_px,y_px,diameter_px`)
 - `POST /api/clear-trace` — Clear drawn trails and trace history

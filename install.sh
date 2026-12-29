@@ -1,35 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# bittracker installer for Raspberry Pi OS / Debian / Ubuntu Linux.
+# bittracker installer for Raspberry Pi OS (Camera Module 3 / IMX708).
 # Run once while connected to the internet. After installation, no internet is required.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "==> bittracker Linux / Raspberry Pi installer"
+echo "==> bittracker Raspberry Pi installer"
 
 if ! command -v apt-get >/dev/null 2>&1; then
-  echo "ERROR: This script requires apt-get (Raspberry Pi OS / Debian / Ubuntu)." >&2
+  echo "ERROR: This script requires apt-get (Raspberry Pi OS / Debian)." >&2
   exit 1
 fi
 
 echo "==> Updating package index..."
 sudo apt-get update -y
 
-echo "==> Installing Python 3, OpenCV, NumPy, and V4L2 utilities..."
+echo "==> Installing Python 3, OpenCV, NumPy, and Picamera2..."
 sudo apt-get install -y --no-install-recommends \
   python3 \
   python3-opencv \
   python3-numpy \
-  v4l-utils
-
-# Install native Raspberry Pi CSI camera support if available in apt repositories.
-if apt-cache show python3-picamera2 >/dev/null 2>&1; then
-  echo "==> Installing python3-picamera2 (native Raspberry Pi CSI camera support)..."
-  sudo apt-get install -y --no-install-recommends python3-picamera2
-else
-  echo "==> python3-picamera2 not found in apt repos (skipping; USB V4L2 cameras will still work)."
-fi
+  python3-picamera2
 
 # Ensure current user can access camera devices.
 if getent group video >/dev/null 2>&1; then
@@ -52,29 +44,20 @@ python3 - <<'PY'
 import sys
 import cv2
 import numpy as np
-print(f"Python  : {sys.version.split()[0]}")
-print(f"OpenCV  : {cv2.__version__}")
-print(f"NumPy   : {np.__version__}")
-try:
-    import picamera2  # noqa: F401
-    print("Picamera2: installed")
-except ImportError:
-    print("Picamera2: not installed (V4L2 USB mode available)")
+import picamera2  # noqa: F401
+print(f"Python    : {sys.version.split()[0]}")
+print(f"OpenCV    : {cv2.__version__}")
+print(f"NumPy     : {np.__version__}")
+print("Picamera2 : installed")
 PY
 
-echo "==> Detecting connected cameras..."
+echo "==> Detecting Raspberry Pi CSI camera..."
 if command -v rpicam-hello >/dev/null 2>&1; then
   rpicam-hello --list-cameras 2>/dev/null || true
 elif command -v libcamera-hello >/dev/null 2>&1; then
   libcamera-hello --list-cameras 2>/dev/null || true
 fi
-if ls /dev/video* >/dev/null 2>&1; then
-  v4l2-ctl --list-devices 2>/dev/null || ls -l /dev/video*
-else
-  echo "No /dev/video* devices currently listed."
-fi
 
 echo ""
 echo "==> Installation complete!"
 echo "Start bittracker with:  ./start.sh"
-echo "Test without camera:    ./start.sh --source synthetic"

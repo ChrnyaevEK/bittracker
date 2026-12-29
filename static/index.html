@@ -9,6 +9,7 @@
     .layout { display: flex; height: 100vh; width: 100vw; }
     .video { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; position: relative; background: #000; }
     #stream { width: 100%; height: 100%; object-fit: contain; display: block; }
+    #trace-canvas { width: 100%; height: 100%; object-fit: contain; display: none; background: #000; }
     #stream-fallback { display: none; position: absolute; color: #fff; background: #000; padding: 6px 10px; }
     #stream-fallback.visible { display: block; }
     .panel { width: 280px; flex-shrink: 0; overflow-y: auto; border-left: 1px solid #999; padding: 8px; box-sizing: border-box; }
@@ -28,12 +29,14 @@
   <div class="layout">
     <main class="video">
       <img id="stream" src="/stream.mjpg" alt="Live camera stream" />
+      <canvas id="trace-canvas" width="640" height="480"></canvas>
       <div id="stream-fallback">Stream disconnected — retrying...</div>
     </main>
 
     <aside class="panel">
       <div><strong>bittracker</strong> — <span id="state-text">CONNECTING</span></div>
       <div class="actions" style="margin-top:6px;">
+        <button id="btn-save" type="button">Save</button>
         <button id="btn-clear" type="button">Clear Tracks</button>
         <a href="/api/trace.csv" download="bittracker-trace.csv"><button type="button">CSV</button></a>
       </div>
@@ -161,6 +164,7 @@
 
       <fieldset>
         <legend>Stream</legend>
+        <div><label><input id="c-video-enabled" type="checkbox" checked /> Video stream</label></div>
         <div class="row">
           <label for="c-stream-fps">Stream FPS</label>
           <input id="c-stream-fps" type="number" min="1" max="60" step="1" />
@@ -212,11 +216,21 @@
       const el = (id) => document.getElementById(id);
 
       const streamImg = el("stream");
+      const traceCanvas = el("trace-canvas");
+      const traceCtx = traceCanvas.getContext("2d");
+      const trailCanvas = document.createElement("canvas");
+      trailCanvas.width = traceCanvas.width;
+      trailCanvas.height = traceCanvas.height;
+      const trailCtx = trailCanvas.getContext("2d");
+
       const streamFallback = el("stream-fallback");
       const stateText = el("state-text");
+      const btnSave = el("btn-save");
       const btnFocusLock = el("btn-focus-lock");
       let focusLocked = false;
+      let videoEnabled = true;
       let retryTimer = null;
+      let saveTimer = null;
 
       const metrics = {
         active: el("m-active"),
@@ -253,6 +267,7 @@
         shape_filter: el("c-shape"),
         show_trace: el("c-show-trace"),
         show_labels: el("c-show-labels"),
+        video_enabled: el("c-video-enabled"),
         stream_fps: el("c-stream-fps"),
         jpeg_quality: el("c-jpeg-quality"),
         af_mode: el("c-af-mode"),
@@ -274,12 +289,50 @@
       const valJpeg = el("v-jpeg");
       const valLens = el("v-lens");
 
+      function clearTraceCanvas() {
+        trailCtx.fillStyle = "#000";
+        trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
+        traceCtx.fillStyle = "#000";
+        traceCtx.fillRect(0, 0, traceCanvas.width, traceCanvas.height);
+      }
+
+      function ensureCanvasSize(w, h) {
+        if (!w || !h) return;
+        if (traceCanvas.width !== w || traceCanvas.height !== h) {
+          traceCanvas.width = w;
+          traceCanvas.height = h;
+          trailCanvas.width = w;
+          trailCanvas.height = h;
+          clearTraceCanvas();
+        }
+      }
+
+      function applyVideoMode(enabled) {
+        videoEnabled = Boolean(enabled);
+        if (videoEnabled) {
+          traceCanvas.style.display = "none";
+          streamImg.style.display = "block";
+          if (!streamImg.getAttribute("src")) {
+            streamImg.src = "/stream.mjpg?t=" + Date.now();
+          }
+        } else {
+          if (retryTimer) {
+            clearTimeout(retryTimer);
+            retryTimer = null;
+          }
+          streamFallback.classList.remove("visible");
+          streamImg.style.display = "none";
+          streamImg.removeAttribute("src");
+          traceCanvas.style.display = "block";
+        }
+      }
+
       function scheduleStreamRetry() {
-        if (retryTimer) return;
+        if (!videoEnabled || retryTimer) return;
         streamFallback.classList.add("visible");
         retryTimer = setTimeout(() => {
           retryTimer = null;
-          streamImg.src = "/stream.mjpg?t=" + Date.now();
+          if (videoEnabled) streamImg.src = "/stream.mjpg?t=" + Date.now();
         }, 1200);
       }
 
@@ -297,6 +350,48 @@
         btnFocusLock.textContent = focusLocked ? "Unlock AF" : "Lock Focus";
       }
 
+      function renderTraceOnly(s) {
+        ensureCanvasSize(s.frame_width, s.frame_height);
+        if (s.cleared) clearTraceCanvas();
+
+        const width = Math.max(1, Number(inputs.trace_width.value || 1));
+        if (Array.isArray(s.seg) && s.seg.length > 0 && inputs.show_trace.checked) {
+          trailCtx.lineWidth = width;
+          trailCtx.lineCap = width === 1 ? "butt" : "round";
+          for (const seg of s.seg) {
+            trailCtx.strokeStyle = seg[1];
+            trailCtx.beginPath();
+            trailCtx.moveTo(seg[2], seg[3]);
+            trailCtx.lineTo(seg[4], seg[5]);
+            trailCtx.stroke();
+          }
+        }
+
+        traceCtx.drawImage(trailCanvas, 0, 0);
+        if (Array.isArray(s.targets)) {
+          traceCtx.font = "11px monospace";
+          for (const t of s.targets) {
+            const col = t.color || "#6ef05f";
+            const r = Math.max(2, (t.diameter || 2) * 0.5);
+            traceCtx.strokeStyle = col;
+            traceCtx.lineWidth = 1;
+            traceCtx.beginPath();
+            traceCtx.arc(t.x, t.y, r, 0, Math.PI * 2);
+            traceCtx.stroke();
+            traceCtx.beginPath();
+            traceCtx.moveTo(t.x - r - 3, t.y);
+            traceCtx.lineTo(t.x + r + 3, t.y);
+            traceCtx.moveTo(t.x, t.y - r - 3);
+            traceCtx.lineTo(t.x, t.y + r + 3);
+            traceCtx.stroke();
+            if (inputs.show_labels.checked) {
+              traceCtx.fillStyle = col;
+              traceCtx.fillText("#" + t.id, t.x + r + 4, t.y - 2);
+            }
+          }
+        }
+      }
+
       function renderStatus(s) {
         if (!s || !s.state) return;
         stateText.textContent = s.state;
@@ -306,8 +401,8 @@
         metrics.cv.textContent = s.process_ms !== undefined ? s.process_ms.toFixed(2) + " ms" : "-- ms";
         metrics.trace.textContent = String(s.trace_count ?? 0);
         if (s.frame_width) {
-          const cropped = s.sensor_width && s.sensor_width > s.frame_width;
-          metrics.cam.textContent = s.frame_width + "x" + s.frame_height + (cropped ? " (crop)" : "");
+          const tag = s.zoom > 1.01 ? " (ISP)" : "";
+          metrics.cam.textContent = s.frame_width + "x" + s.frame_height + tag;
         } else {
           metrics.cam.textContent = "--";
         }
@@ -322,6 +417,12 @@
         } else {
           metrics.focusWrap.style.display = "none";
         }
+
+        if (s.video_enabled !== undefined && Boolean(s.video_enabled) !== videoEnabled) {
+          inputs.video_enabled.checked = Boolean(s.video_enabled);
+          applyVideoMode(s.video_enabled);
+        }
+        if (!videoEnabled) renderTraceOnly(s);
       }
 
       function syncThreshVisibility() {
@@ -378,6 +479,8 @@
         inputs.shape_filter.checked = cfg.shape_filter !== false;
         inputs.show_trace.checked = Boolean(cfg.show_trace);
         inputs.show_labels.checked = Boolean(cfg.show_labels);
+        inputs.video_enabled.checked = cfg.video_enabled !== false;
+        applyVideoMode(inputs.video_enabled.checked);
         inputs.stream_fps.value = cfg.stream_fps ?? 20;
         inputs.jpeg_quality.value = cfg.jpeg_quality ?? 75;
         valJpeg.textContent = String(cfg.jpeg_quality ?? 75);
@@ -417,7 +520,16 @@
         }
       }
 
-      el("btn-clear").addEventListener("click", () => postJSON("/api/clear-trace", { reset_tracks: true }));
+      btnSave.addEventListener("click", async () => {
+        const res = await postJSON("/api/save-settings");
+        btnSave.textContent = (res && res.ok) ? "Saved" : "Error";
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => { btnSave.textContent = "Save"; }, 1500);
+      });
+      el("btn-clear").addEventListener("click", () => {
+        clearTraceCanvas();
+        postJSON("/api/clear-trace", { reset_tracks: true });
+      });
 
       inputs.zoom.addEventListener("input", syncZoomControls);
       inputs.zoom.addEventListener("change", () => patchConfig({ zoom: Number(inputs.zoom.value) }));
@@ -453,6 +565,10 @@
       inputs.shape_filter.addEventListener("change", () => patchConfig({ shape_filter: inputs.shape_filter.checked }));
       inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
       inputs.show_labels.addEventListener("change", () => patchConfig({ show_labels: inputs.show_labels.checked }));
+      inputs.video_enabled.addEventListener("change", () => {
+        applyVideoMode(inputs.video_enabled.checked);
+        patchConfig({ video_enabled: inputs.video_enabled.checked });
+      });
       inputs.stream_fps.addEventListener("change", () => patchConfig({ stream_fps: Number(inputs.stream_fps.value) }));
       inputs.jpeg_quality.addEventListener("input", () => { valJpeg.textContent = inputs.jpeg_quality.value; });
       inputs.jpeg_quality.addEventListener("change", () => patchConfig({ jpeg_quality: Number(inputs.jpeg_quality.value) }));

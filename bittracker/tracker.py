@@ -7,7 +7,7 @@ import threading
 import time
 from typing import List, Optional, Tuple
 
-from .association import TrackManager, TrackSnapshot
+from .association import TrackManager, TrackSnapshot, TrailSegment
 from .config import TrackerConfig
 from .detector import CircleDetector
 from .renderer import OverlayRenderer
@@ -31,6 +31,7 @@ class FrameResult:
     expired_ids: List[int]
     process_ms: float
     trace_count: int
+    new_segments: List[TrailSegment]
 
 
 class MultiTargetTracker:
@@ -76,6 +77,7 @@ class MultiTargetTracker:
             expired_ids=events.expired_ids,
             process_ms=process_ms,
             trace_count=trace_count,
+            new_segments=events.new_segments,
         )
 
     def render_frame(self, gray, color, result: FrameResult, cfg: TrackerConfig):

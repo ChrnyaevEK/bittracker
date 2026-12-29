@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
+import tempfile
 import threading
 import unittest
 from urllib.request import Request, urlopen
 
 from bittracker.association import TrackManager
-from bittracker.config import LiveConfig, TrackerConfig, compute_crop_rect
+from bittracker.config import (
+    LiveConfig,
+    TrackerConfig,
+    compute_output_size,
+    compute_scaler_crop,
+    load_saved_settings,
+    save_settings,
+)
 from bittracker.kalman import Kalman2D
 from bittracker.scoring import (
     Candidate,
@@ -79,19 +88,36 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.pan_y, 1.0)
         self.assertEqual(TrackerConfig().max_jump_px, 150.0)
 
-    def test_compute_crop_rect(self) -> None:
-        self.assertEqual(compute_crop_rect(640, 480, 1.0), (0, 0, 640, 480))
-        self.assertEqual(compute_crop_rect(640, 480, 2.0, 0.5, 0.5), (160, 120, 480, 360))
-        self.assertEqual(compute_crop_rect(640, 480, 2.0, 0.0, 0.0), (0, 0, 320, 240))
-        self.assertEqual(compute_crop_rect(640, 480, 2.0, 1.0, 1.0), (320, 240, 640, 480))
-        x1, y1, x2, y2 = compute_crop_rect(640, 480, 3.0, 0.5, 0.5)
-        self.assertEqual((x2 - x1) % 2, 0)
-        self.assertEqual((y2 - y1) % 2, 0)
-        x1, y1, x2, y2 = compute_crop_rect(640, 480, 20.0, 0.5, 0.5)
-        self.assertGreaterEqual(x2 - x1, 64)
-        self.assertGreaterEqual(y2 - y1, 48)
-        self.assertEqual((x2 - x1) % 2, 0)
-        self.assertEqual((y2 - y1) % 2, 0)
+    def test_compute_output_size(self) -> None:
+        self.assertEqual(compute_output_size(640, 480, 1.0), (640, 480))
+        self.assertEqual(compute_output_size(640, 480, 2.0), (320, 240))
+        w, h = compute_output_size(640, 480, 3.0)
+        self.assertEqual((w % 2, h % 2), (0, 0))
+        w, h = compute_output_size(640, 480, 20.0)
+        self.assertGreaterEqual(w, 64)
+        self.assertGreaterEqual(h, 48)
+        self.assertEqual((w % 2, h % 2), (0, 0))
+
+    def test_compute_scaler_crop(self) -> None:
+        imx708 = (0, 0, 4608, 2592)
+        self.assertEqual(compute_scaler_crop(imx708, 1.0), imx708)
+        self.assertEqual(compute_scaler_crop(imx708, 2.0, 0.5, 0.5), (1152, 648, 2304, 1296))
+        self.assertEqual(compute_scaler_crop(imx708, 2.0, 0.0, 0.0), (0, 0, 2304, 1296))
+        self.assertEqual(compute_scaler_crop(imx708, 2.0, 1.0, 1.0), (2304, 1296, 2304, 1296))
+
+        # Respects offset 4:3 base crop and even alignment
+        offset_base = (576, 0, 3456, 2592)
+        x, y, w, h = compute_scaler_crop(offset_base, 3.0, 0.25, 0.75, min_size=(128, 96))
+        self.assertEqual((x % 2, y % 2, w % 2, h % 2), (0, 0, 0, 0))
+        self.assertGreaterEqual(x, offset_base[0])
+        self.assertGreaterEqual(y, offset_base[1])
+        self.assertLessEqual(x + w, offset_base[0] + offset_base[2])
+        self.assertLessEqual(y + h, offset_base[1] + offset_base[3])
+
+        # Clamps to min_size at extreme zoom
+        _, _, cw, ch = compute_scaler_crop(imx708, 100.0, 0.5, 0.5, min_size=(640, 480))
+        self.assertGreaterEqual(cw, 640)
+        self.assertGreaterEqual(ch, 480)
 
     def test_live_config_update_ignores_unknown_keys(self) -> None:
         live = LiveConfig(TrackerConfig())
@@ -107,6 +133,7 @@ class TestConfig(unittest.TestCase):
                 "zoom": 2.5,
                 "pan_x": 0.25,
                 "pan_y": 0.75,
+                "video_enabled": False,
             }
         )
         self.assertEqual(updated.polarity, "dark")
@@ -118,7 +145,21 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(updated.zoom, 2.5)
         self.assertEqual(updated.pan_x, 0.25)
         self.assertEqual(updated.pan_y, 0.75)
+        self.assertFalse(updated.video_enabled)
         self.assertEqual(updated.port, 8080)
+
+    def test_save_and_load_settings_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            cfg = TrackerConfig(zoom=3.5, polarity="dark", video_enabled=False, trace_width=1, port=9999).clamped()
+            save_settings(path, cfg)
+            loaded = load_saved_settings(path)
+            self.assertEqual(loaded["zoom"], 3.5)
+            self.assertEqual(loaded["polarity"], "dark")
+            self.assertFalse(loaded["video_enabled"])
+            self.assertEqual(loaded["trace_width"], 1)
+            self.assertNotIn("port", loaded)
+            self.assertEqual(load_saved_settings(Path(tmp) / "missing.json"), {})
 
 
 class TestKalman(unittest.TestCase):
@@ -263,9 +304,21 @@ class _DummyEngine:
         self.reset_calls = 0
         self.apply_focus_calls = 0
         self.trigger_af_calls = 0
+        self.save_calls = 0
+        self.notify_calls = 0
 
     def is_stopped(self) -> bool:
         return True
+
+    def notify_stream_state(self) -> None:
+        self.notify_calls += 1
+
+    def save_settings(self):
+        self.save_calls += 1
+        return (True, "settings.json", self.live_config.snapshot().to_public_dict())
+
+    def wait_for_status(self, last_seq, last_clear_seq, timeout=0.5):
+        return (self.get_status(), last_seq + 1, last_clear_seq, [[1, "#6ef05f", 10.0, 10.0, 12.3, 45.6]], False)
 
     def get_status(self):
         return {
@@ -387,6 +440,24 @@ class TestHTTPServer(unittest.TestCase):
             with urlopen(Request(f"http://127.0.0.1:{port}/api/reset-tracks", method="POST")) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(engine.reset_calls, 1)
+
+            with urlopen(Request(f"http://127.0.0.1:{port}/api/save-settings", method="POST")) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(body["ok"])
+                self.assertEqual(engine.save_calls, 1)
+
+            vid_req = Request(
+                f"http://127.0.0.1:{port}/api/config",
+                data=json.dumps({"video_enabled": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(vid_req) as resp:
+                updated = json.loads(resp.read().decode("utf-8"))
+                self.assertFalse(updated["video_enabled"])
+            self.assertEqual(engine.notify_calls, 1)
+            with urlopen(f"http://127.0.0.1:{port}/stream.mjpg") as resp:
+                self.assertEqual(resp.status, 204)
         finally:
             server.shutdown()
             server.server_close()

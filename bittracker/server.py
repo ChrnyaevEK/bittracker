@@ -176,14 +176,21 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
+        if path == "/api/save-settings":
+            ok, saved_path, cfg_dict = self.engine.save_settings()
+            self._send_json(HTTPStatus.OK, {"ok": ok, "path": saved_path, "config": cfg_dict})
+            return
+
         if path == "/api/config":
             try:
                 body = self._read_json_body()
                 updated = self.engine.live_config.update(body)
                 if any(k in body for k in ("af_mode", "af_range", "lens_position")):
                     self.engine.apply_focus()
+                if "video_enabled" in body:
+                    self.engine.notify_stream_state()
                 log.info(
-                    "Updated config: polarity=%s thresh=%s d=%.0f..%.0fpx circ=%.2f max_targets=%d jump=%.0f af=%s/%s",
+                    "Updated config: polarity=%s thresh=%s d=%.0f..%.0fpx circ=%.2f max_targets=%d jump=%.0f af=%s/%s video=%s",
                     updated.polarity,
                     updated.thresh_mode,
                     updated.min_diameter,
@@ -193,6 +200,7 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                     updated.max_jump_px,
                     updated.af_mode,
                     updated.af_range,
+                    "on" if updated.video_enabled else "off",
                 )
                 self._send_json(HTTPStatus.OK, updated.to_public_dict())
             except Exception as exc:
@@ -202,6 +210,14 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def _handle_mjpeg(self) -> None:
+        if not self.engine.live_config.snapshot().video_enabled:
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            return
+
         boundary = b"frame"
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -214,6 +230,8 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
         seq = -1
         try:
             while not self.engine.is_stopped():
+                if not self.engine.live_config.snapshot().video_enabled:
+                    break
                 jpeg, new_seq = self.engine.wait_for_jpeg(seq, timeout=1.0)
                 if jpeg is None or new_seq == seq:
                     continue
@@ -240,13 +258,34 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
 
+        last_seq = -1
+        last_clear_seq = -1
         try:
             while not self.engine.is_stopped():
-                payload = json.dumps(self.engine.get_status(), separators=(",", ":"))
-                chunk = f"data: {payload}\n\n".encode("utf-8")
-                self.wfile.write(chunk)
-                self.wfile.flush()
-                time.sleep(0.10)  # ~10 Hz telemetry
+                video_on = self.engine.live_config.snapshot().video_enabled
+                if not video_on:
+                    # Trace-only mode: push every processed frame immediately at max camera/CV frequency.
+                    status, new_seq, new_clear_seq, segments, cleared = self.engine.wait_for_status(
+                        last_seq,
+                        last_clear_seq,
+                        timeout=0.5,
+                    )
+                    if new_seq == last_seq and new_clear_seq == last_clear_seq:
+                        continue
+                    last_seq = new_seq
+                    last_clear_seq = new_clear_seq
+                    status["seg"] = segments
+                    if cleared:
+                        status["cleared"] = True
+                    payload = json.dumps(status, separators=(",", ":"))
+                    self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                else:
+                    status = self.engine.get_status()
+                    payload = json.dumps(status, separators=(",", ":"))
+                    self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    time.sleep(0.10)  # ~10 Hz telemetry when video stream is active
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from collections import deque
 import logging
+from pathlib import Path
 import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from .camera import BaseCamera, open_camera
-from .config import LiveConfig, TrackerConfig, compute_crop_rect
+from .camera import Picamera2Backend
+from .config import DEFAULT_SETTINGS_FILE, LiveConfig, TrackerConfig, save_settings as write_settings_file
 from .tracker import FrameResult, MultiTargetTracker
 
 log = logging.getLogger("bittracker")
@@ -17,12 +19,13 @@ log = logging.getLogger("bittracker")
 class TrackerEngine:
     """Runs camera + multi-target CV tracking in a single tight loop with demand-driven JPEG encoding."""
 
-    def __init__(self, config: TrackerConfig) -> None:
+    def __init__(self, config: TrackerConfig, settings_path: str | Path = DEFAULT_SETTINGS_FILE) -> None:
         self.live_config = LiveConfig(config)
+        self._settings_path = Path(settings_path)
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
-        self._camera: Optional[BaseCamera] = None
+        self._camera: Optional[Picamera2Backend] = None
         self._tracker: Optional[MultiTargetTracker] = None
         self._camera_name: str = "initializing"
         self._frame_width: int = config.width
@@ -35,8 +38,11 @@ class TrackerEngine:
         self._stream_clients: int = 0
         self._last_encode_ts: float = 0.0
 
-        # Shared telemetry snapshot
-        self._status_lock = threading.Lock()
+        # Shared telemetry snapshot and per-frame notification for trace-only max-rate SSE
+        self._status_cond = threading.Condition()
+        self._status_seq: int = 0
+        self._clear_seq: int = 0
+        self._recent_segments: deque[tuple[int, list[list[Any]]]] = deque(maxlen=512)
         self._latest_status: Dict[str, Any] = {
             "state": "STARTING",
             "active_count": 0,
@@ -61,9 +67,7 @@ class TrackerEngine:
 
     def start(self) -> None:
         cfg = self.live_config.snapshot()
-        self._camera = open_camera(
-            source=cfg.source,
-            device=cfg.device,
+        self._camera = Picamera2Backend(
             width=cfg.width,
             height=cfg.height,
             fps=cfg.fps,
@@ -72,6 +76,9 @@ class TrackerEngine:
             af_mode=cfg.af_mode,
             af_range=cfg.af_range,
             lens_position=cfg.lens_position,
+            zoom=cfg.zoom,
+            pan_x=cfg.pan_x,
+            pan_y=cfg.pan_y,
         )
         self._camera_name = self._camera.name
         self._tracker = MultiTargetTracker(max_trace_points=cfg.max_trace_points)
@@ -85,6 +92,8 @@ class TrackerEngine:
         self._stop_event.set()
         with self._frame_cond:
             self._frame_cond.notify_all()
+        with self._status_cond:
+            self._status_cond.notify_all()
         if self._thread is not None:
             self._thread.join(timeout=3.0)
             self._thread = None
@@ -111,12 +120,57 @@ class TrackerEngine:
                 self._frame_cond.wait(timeout=timeout)
             return self._latest_jpeg, self._jpeg_seq
 
+    def wait_for_status(
+        self,
+        last_seq: int,
+        last_clear_seq: int,
+        timeout: float = 0.5,
+    ) -> tuple[Dict[str, Any], int, int, list[list[Any]], bool]:
+        """Block until the next tracked frame or clear event, returning missed trail segments."""
+        with self._status_cond:
+            if (
+                self._status_seq == last_seq
+                and self._clear_seq == last_clear_seq
+                and not self._stop_event.is_set()
+            ):
+                self._status_cond.wait(timeout=timeout)
+            cleared = self._clear_seq != last_clear_seq
+            segments: list[list[Any]] = []
+            if not cleared:
+                for seg_seq, batch in self._recent_segments:
+                    if seg_seq > last_seq:
+                        segments.extend(batch)
+            return (
+                dict(self._latest_status),
+                self._status_seq,
+                self._clear_seq,
+                segments,
+                cleared,
+            )
+
+    def notify_stream_state(self) -> None:
+        """Wake waiting MJPEG/SSE threads immediately when video_enabled changes."""
+        with self._frame_cond:
+            self._frame_cond.notify_all()
+        with self._status_cond:
+            self._status_cond.notify_all()
+
     def is_stopped(self) -> bool:
         return self._stop_event.is_set()
 
     def get_status(self) -> Dict[str, Any]:
-        with self._status_lock:
+        with self._status_cond:
             return dict(self._latest_status)
+
+    def save_settings(self) -> tuple[bool, str, dict[str, Any]]:
+        cfg = self.live_config.snapshot()
+        try:
+            saved_path = write_settings_file(self._settings_path, cfg)
+            log.info("Saved settings to %s", saved_path)
+            return (True, str(saved_path), cfg.to_public_dict())
+        except Exception as exc:
+            log.warning("Failed to save settings to %s: %s", self._settings_path, exc)
+            return (False, str(self._settings_path), cfg.to_public_dict())
 
     def get_trace(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         if self._tracker is None:
@@ -136,6 +190,11 @@ class TrackerEngine:
     def clear_trace(self, reset_tracks: bool = False) -> None:
         if self._tracker is not None:
             self._tracker.clear_trails(reset_tracks=reset_tracks)
+            with self._status_cond:
+                self._clear_seq += 1
+                self._status_seq += 1
+                self._recent_segments.clear()
+                self._status_cond.notify_all()
             log.info("Persistent trails cleared%s.", " and tracks reset" if reset_tracks else "")
 
     def reset_tracks(self) -> None:
@@ -201,11 +260,15 @@ class TrackerEngine:
         last_frame_ts = time.monotonic()
         last_log_ts = time.monotonic()
         last_meta_ts = 0.0
-        prev_crop: Optional[tuple[int, int, int, int]] = None
+        init_cfg = self.live_config.snapshot()
+        prev_zoom_key: tuple[float, float, float] = (
+            round(init_cfg.zoom, 3),
+            round(init_cfg.pan_x, 3),
+            round(init_cfg.pan_y, 3),
+        )
         frames = 0
         consecutive_read_errors = 0
 
-        init_cfg = self.live_config.snapshot()
         log.info(
             "Tracking loop started (polarity=%s, thresh=%s, d=%.0f..%.0fpx, max_targets=%d, zoom=%.2fx)",
             init_cfg.polarity,
@@ -217,6 +280,14 @@ class TrackerEngine:
         )
 
         while not self._stop_event.is_set():
+            cfg = self.live_config.snapshot()
+            zoom_key = (round(cfg.zoom, 3), round(cfg.pan_x, 3), round(cfg.pan_y, 3))
+
+            if zoom_key != prev_zoom_key:
+                prev_zoom_key = zoom_key
+                if camera.set_crop(cfg.zoom, cfg.pan_x, cfg.pan_y):
+                    tracker.clear_trails(reset_tracks=True)
+
             gray, color, ts = camera.read()
             if gray is None:
                 consecutive_read_errors += 1
@@ -225,27 +296,6 @@ class TrackerEngine:
                 time.sleep(0.02)
                 continue
             consecutive_read_errors = 0
-
-            cfg = self.live_config.snapshot()
-            raw_h, raw_w = gray.shape[:2]
-            crop = compute_crop_rect(raw_w, raw_h, cfg.zoom, cfg.pan_x, cfg.pan_y)
-            if prev_crop is not None and crop != prev_crop:
-                tracker.clear_trails(reset_tracks=True)
-                log.info(
-                    "Crop updated: %dx%d (from %dx%d, zoom=%.2fx) — trails cleared",
-                    crop[2] - crop[0],
-                    crop[3] - crop[1],
-                    raw_w,
-                    raw_h,
-                    cfg.zoom,
-                )
-            prev_crop = crop
-
-            if crop != (0, 0, raw_w, raw_h):
-                x1, y1, x2, y2 = crop
-                gray = gray[y1:y2, x1:x2]
-                if color is not None:
-                    color = color[y1:y2, x1:x2]
 
             self._frame_height, self._frame_width = gray.shape[:2]
 
@@ -277,10 +327,10 @@ class TrackerEngine:
             for tid in result.expired_ids:
                 log.info("TRACK #%d ENDED    (trail kept on stream until reload/clear)", tid)
 
-            # Demand-driven JPEG encoding (zero CPU overhead when no browser is viewing)
+            # Demand-driven JPEG encoding (zero CPU overhead when video is disabled or no viewer is connected)
             with self._frame_cond:
                 clients = self._stream_clients
-            if clients > 0:
+            if cfg.video_enabled and clients > 0:
                 encode_interval = 1.0 / float(max(1, cfg.stream_fps))
                 if (ts - self._last_encode_ts) >= encode_interval:
                     canvas = tracker.render_frame(gray, color, result, cfg)
@@ -338,8 +388,8 @@ class TrackerEngine:
                 "trace_count": result.trace_count,
                 "frame_width": self._frame_width,
                 "frame_height": self._frame_height,
-                "sensor_width": raw_w,
-                "sensor_height": raw_h,
+                "base_width": cfg.width,
+                "base_height": cfg.height,
                 "zoom": round(cfg.zoom, 2),
                 "camera": self._camera_name,
                 "has_autofocus": bool(camera.has_autofocus),
@@ -349,8 +399,30 @@ class TrackerEngine:
                 "uptime_s": round(ts - self._start_ts, 1),
                 "frames": frames,
             }
-            with self._status_lock:
+            encoded_segments: list[list[Any]] = []
+            if result.new_segments:
+                for seg in result.new_segments:
+                    b, g, r = seg.color_bgr
+                    encoded_segments.append(
+                        [
+                            seg.track_id,
+                            f"#{r:02x}{g:02x}{b:02x}",
+                            round(seg.x0, 2),
+                            round(seg.y0, 2),
+                            round(seg.x1, 2),
+                            round(seg.y1, 2),
+                        ]
+                    )
+
+            with self._status_cond:
+                self._status_seq += 1
+                if encoded_segments:
+                    self._recent_segments.append((self._status_seq, encoded_segments))
+                status["trace_seq"] = self._status_seq
+                status["clear_seq"] = self._clear_seq
+                status["video_enabled"] = bool(cfg.video_enabled)
                 self._latest_status = status
+                self._status_cond.notify_all()
 
             if cfg.log_interval > 0 and (ts - last_log_ts) >= cfg.log_interval:
                 last_log_ts = ts

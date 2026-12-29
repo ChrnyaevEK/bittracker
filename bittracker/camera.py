@@ -1,42 +1,18 @@
-"""Camera backends for Raspberry Pi (Picamera2 CSI), USB V4L2, video files, and synthetic test."""
+"""Native Raspberry Pi Camera Module 3 (IMX708) backend using Picamera2 with hardware ISP ScalerCrop."""
 
 from __future__ import annotations
 
 import logging
-import math
 import time
 from typing import Optional, Tuple
+
+from .config import compute_output_size, compute_scaler_crop
 
 log = logging.getLogger("bittracker.camera")
 
 
-class BaseCamera:
-    """Common interface returning (gray_frame, color_frame_or_none, timestamp)."""
-
-    name: str = "base"
-    has_autofocus: bool = False
-
-    def read(self) -> Tuple[Optional[object], Optional[object], float]:
-        raise NotImplementedError
-
-    def set_focus(self, af_mode: str, af_range: str, lens_position: float = 0.0) -> bool:
-        return False
-
-    def trigger_autofocus(self) -> bool:
-        return False
-
-    def get_lens_position(self) -> Optional[float]:
-        return None
-
-    def lock_focus(self, fallback_pos: float = 0.0) -> Tuple[bool, float]:
-        return (False, float(fallback_pos))
-
-    def close(self) -> None:
-        pass
-
-
-class Picamera2Backend(BaseCamera):
-    """Native Raspberry Pi CSI camera using Picamera2 with zero-copy YUV420 luminance."""
+class Picamera2Backend:
+    """Raspberry Pi CSI camera via Picamera2 with zero-copy YUV420 luminance, AF, and direct ScalerCrop."""
 
     name = "picamera2"
 
@@ -45,11 +21,14 @@ class Picamera2Backend(BaseCamera):
         width: int,
         height: int,
         fps: int,
-        flip_h: bool,
-        flip_v: bool,
+        flip_h: bool = False,
+        flip_v: bool = False,
         af_mode: str = "continuous",
         af_range: str = "full",
         lens_position: float = 0.0,
+        zoom: float = 1.0,
+        pan_x: float = 0.5,
+        pan_y: float = 0.5,
     ) -> None:
         from picamera2 import Picamera2  # type: ignore
         import libcamera  # type: ignore
@@ -58,42 +37,175 @@ class Picamera2Backend(BaseCamera):
         self._np = np
         self._libcamera = libcamera
         self._picam2 = Picamera2()
+        self._base_width = int(width)
+        self._base_height = int(height)
         self._width = int(width)
         self._height = int(height)
-        self._flip_h = flip_h
-        self._flip_v = flip_v
-        self._last_lens_position: Optional[float] = None
-
-        transform = libcamera.Transform(
+        self._fps = int(fps)
+        self._transform = libcamera.Transform(
             hflip=1 if flip_h else 0,
             vflip=1 if flip_v else 0,
         )
+        self._last_af_mode = af_mode
+        self._last_af_range = af_range
+        self._last_lens_position: Optional[float] = float(lens_position) if af_mode == "manual" else None
+
+        self._base_scaler_crop: Optional[Tuple[int, int, int, int]] = None
+        self._min_scaler_crop: Tuple[int, int] = (64, 48)
+        self._current_scaler_crop: Optional[Tuple[int, int, int, int]] = None
+        self.has_autofocus: bool = False
+        self.has_scaler_crop: bool = False
+
         config = self._picam2.create_video_configuration(
             main={"size": (self._width, self._height), "format": "YUV420"},
-            controls={"FrameRate": float(fps)},
+            controls={"FrameRate": float(self._fps)},
             buffer_count=4,
-            transform=transform,
+            transform=self._transform,
         )
         self._picam2.configure(config)
         self._picam2.start()
 
-        # Enable motorized autofocus when supported (e.g. Raspberry Pi Camera Module 3 / IMX708).
         cam_controls = getattr(self._picam2, "camera_controls", {}) or {}
         self.has_autofocus = "AfMode" in cam_controls
         if self.has_autofocus:
             self.set_focus(af_mode, af_range, lens_position)
         else:
-            log.info("Camera does not advertise AfMode control (fixed-focus lens).")
+            log.warning("Camera does not advertise AfMode control.")
 
-        # Allow auto-exposure / initial autofocus a brief moment to settle
+        self._init_scaler_crop_bounds(cam_controls)
+        if self.has_scaler_crop and float(zoom) > 1.001:
+            self.set_crop(zoom, pan_x, pan_y)
+
+        # Allow auto-exposure and initial autofocus a brief moment to settle.
         time.sleep(0.25)
         log.info(
-            "Opened Picamera2 CSI camera: %dx%d @ %dfps (YUV420 Y-plane, autofocus=%s)",
+            "Opened Picamera2 camera: %dx%d (base %dx%d) @ %dfps (YUV420 Y-plane, autofocus=%s, scaler_crop=%s)",
             self._width,
             self._height,
-            fps,
+            self._base_width,
+            self._base_height,
+            self._fps,
             f"{af_mode}/{af_range}" if self.has_autofocus else "n/a",
+            "yes" if self.has_scaler_crop else "no",
         )
+
+    def _init_scaler_crop_bounds(self, cam_controls: dict) -> None:
+        if "ScalerCrop" not in cam_controls:
+            self.has_scaler_crop = False
+            log.warning("Camera does not advertise ScalerCrop control.")
+            return
+
+        ctrl_bounds = cam_controls.get("ScalerCrop")
+        min_size = (64, 48)
+        base_rect: Optional[Tuple[int, int, int, int]] = None
+
+        if isinstance(ctrl_bounds, (tuple, list)) and len(ctrl_bounds) >= 3:
+            cmin, cmax, cdef = ctrl_bounds[0], ctrl_bounds[1], ctrl_bounds[2]
+            if isinstance(cmin, (tuple, list)) and len(cmin) == 4:
+                min_size = (max(64, int(cmin[2])), max(48, int(cmin[3])))
+            if isinstance(cdef, (tuple, list)) and len(cdef) == 4 and int(cdef[2]) > 0 and int(cdef[3]) > 0:
+                base_rect = (int(cdef[0]), int(cdef[1]), int(cdef[2]), int(cdef[3]))
+            elif isinstance(cmax, (tuple, list)) and len(cmax) == 4 and int(cmax[2]) > 0 and int(cmax[3]) > 0:
+                base_rect = (int(cmax[0]), int(cmax[1]), int(cmax[2]), int(cmax[3]))
+
+        try:
+            meta = self._picam2.capture_metadata()
+            if isinstance(meta, dict):
+                cur = meta.get("ScalerCrop")
+                mx = meta.get("ScalerCropMaximum")
+                if isinstance(cur, (tuple, list)) and len(cur) == 4 and int(cur[2]) > 0 and int(cur[3]) > 0:
+                    base_rect = (int(cur[0]), int(cur[1]), int(cur[2]), int(cur[3]))
+                elif isinstance(mx, (tuple, list)) and len(mx) == 4 and int(mx[2]) > 0 and int(mx[3]) > 0:
+                    base_rect = (int(mx[0]), int(mx[1]), int(mx[2]), int(mx[3]))
+        except Exception as exc:
+            log.debug("Unable to read initial ScalerCrop metadata: %s", exc)
+
+        if base_rect is None:
+            props = getattr(self._picam2, "camera_properties", {}) or {}
+            px = props.get("PixelArraySize")
+            if isinstance(px, (tuple, list)) and len(px) == 2 and int(px[0]) > 0 and int(px[1]) > 0:
+                base_rect = (0, 0, int(px[0]), int(px[1]))
+
+        self._min_scaler_crop = min_size
+        self._base_scaler_crop = base_rect
+        self._current_scaler_crop = base_rect
+        self.has_scaler_crop = base_rect is not None
+
+    def set_crop(self, zoom: float, pan_x: float = 0.5, pan_y: float = 0.5) -> bool:
+        if not self.has_scaler_crop or self._base_scaler_crop is None:
+            return False
+
+        rect = compute_scaler_crop(
+            self._base_scaler_crop,
+            zoom,
+            pan_x,
+            pan_y,
+            min_size=self._min_scaler_crop,
+        )
+        out_w, out_h = compute_output_size(self._base_width, self._base_height, zoom)
+
+        if (out_w, out_h) != (self._width, self._height):
+            stopped = False
+            try:
+                config = self._picam2.create_video_configuration(
+                    main={"size": (out_w, out_h), "format": "YUV420"},
+                    controls={"FrameRate": float(self._fps), "ScalerCrop": rect},
+                    buffer_count=4,
+                    transform=self._transform,
+                )
+                self._picam2.stop()
+                stopped = True
+                self._picam2.configure(config)
+                self._picam2.start()
+                self._width = out_w
+                self._height = out_h
+                self._current_scaler_crop = rect
+                if self.has_autofocus:
+                    self.set_focus(
+                        self._last_af_mode,
+                        self._last_af_range,
+                        self._last_lens_position or 0.0,
+                    )
+                log.info(
+                    "ISP ScalerCrop configured: %s -> output=%dx%d (zoom=%.2fx)",
+                    rect,
+                    out_w,
+                    out_h,
+                    float(zoom),
+                )
+                return True
+            except Exception as exc:
+                log.warning("Failed to reconfigure ISP output to %dx%d (%s); applying ScalerCrop only", out_w, out_h, exc)
+                if stopped:
+                    try:
+                        fallback_cfg = self._picam2.create_video_configuration(
+                            main={"size": (self._width, self._height), "format": "YUV420"},
+                            controls={"FrameRate": float(self._fps), "ScalerCrop": rect},
+                            buffer_count=4,
+                            transform=self._transform,
+                        )
+                        self._picam2.configure(fallback_cfg)
+                        self._picam2.start()
+                        if self.has_autofocus:
+                            self.set_focus(
+                                self._last_af_mode,
+                                self._last_af_range,
+                                self._last_lens_position or 0.0,
+                            )
+                        self._current_scaler_crop = rect
+                        return True
+                    except Exception as restart_exc:
+                        log.error("Failed to restart Picamera2 after crop error: %s", restart_exc)
+                        return False
+
+        try:
+            self._picam2.set_controls({"ScalerCrop": rect})
+            self._current_scaler_crop = rect
+            log.info("ISP ScalerCrop updated: %s (output=%dx%d, zoom=%.2fx)", rect, self._width, self._height, float(zoom))
+            return True
+        except Exception as exc:
+            log.warning("Failed to set ScalerCrop (%s): %s", rect, exc)
+            return False
 
     def set_focus(self, af_mode: str, af_range: str, lens_position: float = 0.0) -> bool:
         if not self.has_autofocus:
@@ -126,6 +238,8 @@ class Picamera2Backend(BaseCamera):
 
         try:
             self._picam2.set_controls(ctrl)
+            self._last_af_mode = mode
+            self._last_af_range = rng
             if mode == "manual":
                 self._last_lens_position = float(ctrl["LensPosition"])
                 dist = "∞" if self._last_lens_position < 0.05 else f"~{100.0 / self._last_lens_position:.0f}cm"
@@ -189,212 +303,3 @@ class Picamera2Backend(BaseCamera):
             self._picam2.close()
         except Exception as exc:
             log.debug("Error closing Picamera2: %s", exc)
-
-
-class OpenCVCameraBackend(BaseCamera):
-    """V4L2 USB camera or video file backend via OpenCV VideoCapture."""
-
-    def __init__(
-        self,
-        device: str,
-        width: int,
-        height: int,
-        fps: int,
-        flip_h: bool,
-        flip_v: bool,
-        is_file: bool = False,
-    ) -> None:
-        import cv2  # type: ignore
-
-        self._cv2 = cv2
-        self._is_file = is_file
-        self._flip_h = flip_h
-        self._flip_v = flip_v
-        self._target_fps = max(1, int(fps))
-        self._frame_interval = 1.0 / float(self._target_fps)
-        self._last_read_ts = 0.0
-
-        source: int | str
-        if is_file:
-            source = device
-            self.name = f"video({device})"
-            self._cap = cv2.VideoCapture(source)
-        else:
-            if device.isdigit():
-                source = int(device)
-                self.name = f"v4l2(/dev/video{source})"
-            else:
-                source = device
-                self.name = f"v4l2({source})"
-            self._cap = cv2.VideoCapture(source, cv2.CAP_V4L2)
-            if not self._cap.isOpened():
-                self._cap = cv2.VideoCapture(source)
-
-            # Request MJPG first so USB webcams sustain 30-60 FPS over USB 2.0 on Pi
-            self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
-            self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
-            self._cap.set(cv2.CAP_PROP_FPS, float(fps))
-            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-
-        if not self._cap.isOpened():
-            raise RuntimeError(f"Failed to open camera source: {source}")
-
-        actual_w = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        actual_h = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        actual_fps = self._cap.get(cv2.CAP_PROP_FPS)
-        log.info(
-            "Opened %s: %dx%d @ %.1ffps",
-            self.name,
-            actual_w,
-            actual_h,
-            actual_fps,
-        )
-
-    def read(self) -> Tuple[Optional[object], Optional[object], float]:
-        cv2 = self._cv2
-        if self._is_file:
-            now = time.monotonic()
-            wait = self._frame_interval - (now - self._last_read_ts)
-            if wait > 0:
-                time.sleep(wait)
-            self._last_read_ts = time.monotonic()
-
-        ok, frame = self._cap.read()
-        ts = time.monotonic()
-        if not ok or frame is None:
-            if self._is_file:
-                self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                ok, frame = self._cap.read()
-                ts = time.monotonic()
-            if not ok or frame is None:
-                return None, None, ts
-
-        if self._flip_h and self._flip_v:
-            frame = cv2.flip(frame, -1)
-        elif self._flip_h:
-            frame = cv2.flip(frame, 1)
-        elif self._flip_v:
-            frame = cv2.flip(frame, 0)
-
-        if frame.ndim == 2:
-            gray = frame
-            color = None
-        else:
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            color = frame
-        return gray, color, ts
-
-    def close(self) -> None:
-        try:
-            self._cap.release()
-        except Exception as exc:
-            log.debug("Error releasing VideoCapture: %s", exc)
-
-
-class SyntheticCameraBackend(BaseCamera):
-    """Explicit test generator (--source synthetic) producing a moving circular target."""
-
-    name = "synthetic"
-
-    def __init__(self, width: int, height: int, fps: int) -> None:
-        import cv2  # type: ignore
-        import numpy as np  # type: ignore
-
-        self._cv2 = cv2
-        self._np = np
-        self._width = int(width)
-        self._height = int(height)
-        self._interval = 1.0 / float(max(1, fps))
-        self._t0 = time.monotonic()
-        self._last = 0.0
-        self._rng = np.random.default_rng(42)
-
-        # Precompute a subtle metallic background gradient
-        yy, xx = np.mgrid[0 : self._height, 0 : self._width]
-        bg = 36.0 + 18.0 * np.sin(xx / 95.0) + 12.0 * np.cos(yy / 110.0)
-        self._bg = np.clip(bg, 10, 90).astype(np.uint8)
-        log.info(
-            "Opened synthetic test source: %dx%d @ %dfps (moving 6-16px circle)",
-            self._width,
-            self._height,
-            fps,
-        )
-
-    def read(self) -> Tuple[Optional[object], Optional[object], float]:
-        now = time.monotonic()
-        wait = self._interval - (now - self._last)
-        if wait > 0:
-            time.sleep(wait)
-        ts = time.monotonic()
-        self._last = ts
-        t = ts - self._t0
-
-        frame = self._bg.copy()
-
-        # Draw subtle distracting rectangle glint far from targets to verify circularity rejection
-        self._cv2.rectangle(frame, (26, 26), (86, 32), 215, -1)
-
-        # Target 1: figure-eight bright dot (diameter ~8-16px)
-        x1 = int(self._width * 0.42 + self._width * 0.24 * math.sin(t * 1.1))
-        y1 = int(self._height * 0.50 + self._height * 0.26 * math.sin(t * 2.2))
-        r1 = int(round(5.5 + 2.0 * math.sin(t * 0.7)))
-        self._cv2.circle(frame, (x1, y1), r1, 240, -1, lineType=self._cv2.LINE_AA)
-
-        # Target 2: elliptical bright dot (diameter ~10-18px)
-        x2 = int(self._width * 0.62 + self._width * 0.20 * math.cos(t * 0.85))
-        y2 = int(self._height * 0.46 + self._height * 0.22 * math.sin(t * 0.85))
-        r2 = int(round(6.5 + 2.2 * math.cos(t * 0.6)))
-        self._cv2.circle(frame, (x2, y2), r2, 232, -1, lineType=self._cv2.LINE_AA)
-
-        # Target 3: smaller target cycling on/off every 5s to verify trail stays drawn after disappearance
-        if (t % 10.0) < 6.0:
-            x3 = int(self._width * 0.28 + self._width * 0.14 * math.sin(t * 1.6))
-            y3 = int(self._height * 0.30 + self._height * 0.14 * math.cos(t * 1.2))
-            self._cv2.circle(frame, (x3, y3), 5, 228, -1, lineType=self._cv2.LINE_AA)
-
-        # Small sensor noise
-        noise = self._rng.integers(-6, 7, size=frame.shape, dtype=self._np.int16)
-        noisy = self._np.clip(frame.astype(self._np.int16) + noise, 0, 255).astype(self._np.uint8)
-        return noisy, None, ts
-
-    def close(self) -> None:
-        pass
-
-
-def open_camera(
-    source: str,
-    device: str,
-    width: int,
-    height: int,
-    fps: int,
-    flip_h: bool = False,
-    flip_v: bool = False,
-    af_mode: str = "continuous",
-    af_range: str = "full",
-    lens_position: float = 0.0,
-) -> BaseCamera:
-    """Open the configured camera backend with auto-detection for Raspberry Pi."""
-    mode = (source or "auto").strip().lower()
-
-    if mode == "synthetic":
-        return SyntheticCameraBackend(width, height, fps)
-
-    if mode == "video":
-        return OpenCVCameraBackend(device, width, height, fps, flip_h, flip_v, is_file=True)
-
-    if mode == "picamera":
-        return Picamera2Backend(width, height, fps, flip_h, flip_v, af_mode, af_range, lens_position)
-
-    if mode == "v4l2":
-        return OpenCVCameraBackend(device, width, height, fps, flip_h, flip_v, is_file=False)
-
-    # Auto mode: prefer native Picamera2 on Raspberry Pi, then fall back to USB V4L2.
-    try:
-        return Picamera2Backend(width, height, fps, flip_h, flip_v, af_mode, af_range, lens_position)
-    except ImportError:
-        log.info("Picamera2 not installed — trying V4L2 camera (%s)", device)
-    except Exception as exc:
-        log.warning("Picamera2 unavailable (%s) — trying V4L2 camera (%s)", exc, device)
-
-    return OpenCVCameraBackend(device, width, height, fps, flip_h, flip_v, is_file=False)

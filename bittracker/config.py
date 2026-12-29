@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import json
+import os
+from pathlib import Path
 import threading
 from typing import Any
 
 
 VALID_POLARITIES = ("bright", "dark", "auto")
 VALID_THRESH_MODES = ("adaptive", "fixed")
-VALID_SOURCES = ("auto", "picamera", "v4l2", "video", "synthetic")
 VALID_AF_MODES = ("continuous", "auto", "manual")
 VALID_AF_RANGES = ("full", "macro", "normal")
 
@@ -20,12 +22,11 @@ class TrackerConfig:
     host: str = "0.0.0.0"
     port: int = 8080
 
-    # Camera
-    source: str = "auto"
-    device: str = "0"
+    # Camera (Raspberry Pi Camera Module 3 / IMX708 via Picamera2)
     width: int = 640
     height: int = 480
     fps: int = 30
+    video_enabled: bool = True
     stream_fps: int = 20
     jpeg_quality: int = 75
     flip_h: bool = False
@@ -94,8 +95,6 @@ class TrackerConfig:
         c.pan_x = max(0.0, min(1.0, float(c.pan_x)))
         c.pan_y = max(0.0, min(1.0, float(c.pan_y)))
 
-        if c.source not in VALID_SOURCES:
-            c.source = "auto"
         if c.polarity not in VALID_POLARITIES:
             c.polarity = "bright"
         if c.thresh_mode not in VALID_THRESH_MODES:
@@ -175,6 +174,7 @@ LIVE_CONFIG_KEYS = {
     "show_overlay",
     "show_trace",
     "show_labels",
+    "video_enabled",
     "stream_fps",
     "jpeg_quality",
     "zoom",
@@ -186,30 +186,57 @@ LIVE_CONFIG_KEYS = {
 }
 
 
-def compute_crop_rect(
-    frame_w: int,
-    frame_h: int,
+def compute_output_size(base_w: int, base_h: int, zoom: float) -> tuple[int, int]:
+    """Compute even ISP output dimensions (w, h) matching the zoom factor."""
+    bw = max(64, int(base_w))
+    bh = max(48, int(base_h))
+    z = max(1.0, min(8.0, float(zoom)))
+    if z <= 1.001:
+        return (bw, bh)
+
+    out_w = max(64, min(bw, int(round(bw / z))))
+    out_h = max(48, min(bh, int(round(bh / z))))
+    if out_w > 64 and out_w % 2 == 1:
+        out_w -= 1
+    if out_h > 48 and out_h % 2 == 1:
+        out_h -= 1
+    return (out_w, out_h)
+
+
+def compute_scaler_crop(
+    base_crop: tuple[int, int, int, int],
     zoom: float,
     pan_x: float = 0.5,
     pan_y: float = 0.5,
+    min_size: tuple[int, int] = (64, 48),
 ) -> tuple[int, int, int, int]:
-    """Compute an even-sized (x1, y1, x2, y2) crop rectangle inside (frame_w, frame_h)."""
+    """Compute an even-aligned Picamera2 ScalerCrop (x, y, w, h) inside base_crop."""
+    bx, by, bw, bh = (int(base_crop[0]), int(base_crop[1]), int(base_crop[2]), int(base_crop[3]))
+    min_w = max(2, min(bw, int(min_size[0])))
+    min_h = max(2, min(bh, int(min_size[1])))
     z = max(1.0, min(8.0, float(zoom)))
+
     if z <= 1.001:
-        return (0, 0, int(frame_w), int(frame_h))
+        return (bx, by, bw, bh)
 
-    crop_w = max(64, min(int(frame_w), int(round(frame_w / z))))
-    crop_h = max(48, min(int(frame_h), int(round(frame_h / z))))
-    if crop_w > 64 and crop_w % 2 == 1:
-        crop_w -= 1
-    if crop_h > 48 and crop_h % 2 == 1:
-        crop_h -= 1
+    cw = max(min_w, min(bw, int(round(bw / z))))
+    ch = max(min_h, min(bh, int(round(bh / z))))
+    cw -= cw % 2
+    ch -= ch % 2
+    cw = max(2, min(bw, cw))
+    ch = max(2, min(bh, ch))
 
-    max_x = max(0, int(frame_w) - crop_w)
-    max_y = max(0, int(frame_h) - crop_h)
-    x1 = int(round(max_x * max(0.0, min(1.0, float(pan_x)))))
-    y1 = int(round(max_y * max(0.0, min(1.0, float(pan_y)))))
-    return (x1, y1, x1 + crop_w, y1 + crop_h)
+    max_dx = max(0, bw - cw)
+    max_dy = max(0, bh - ch)
+    dx = int(round(max_dx * max(0.0, min(1.0, float(pan_x)))))
+    dy = int(round(max_dy * max(0.0, min(1.0, float(pan_y)))))
+    x = bx + dx
+    y = by + dy
+    x -= x % 2
+    y -= y % 2
+    x = max(bx, min(bx + max_dx, x))
+    y = max(by, min(by + max_dy, y))
+    return (x, y, cw, ch)
 
 
 class LiveConfig:
@@ -240,3 +267,31 @@ class LiveConfig:
                     data[key] = str(value).strip().lower()
             self._cfg = TrackerConfig(**data).clamped()
             return TrackerConfig(**asdict(self._cfg))
+
+
+DEFAULT_SETTINGS_FILE = "settings.json"
+
+
+def load_saved_settings(path: str | Path) -> dict[str, Any]:
+    """Load saved live config keys from a local JSON file; returns {} if missing/invalid."""
+    p = Path(path)
+    if not p.is_file():
+        return {}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if k in LIVE_CONFIG_KEYS}
+
+
+def save_settings(path: str | Path, cfg: TrackerConfig) -> Path:
+    """Atomically write live config keys to a local JSON file."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data = {k: getattr(cfg, k) for k in sorted(LIVE_CONFIG_KEYS)}
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+    return p

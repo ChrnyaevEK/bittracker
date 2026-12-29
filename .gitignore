@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# bittracker local runtime overrides
+settings.json
+config.env

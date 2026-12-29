@@ -13,12 +13,14 @@ import threading
 
 from . import __version__
 from .config import (
+    DEFAULT_SETTINGS_FILE,
+    LiveConfig,
     TrackerConfig,
     VALID_AF_MODES,
     VALID_AF_RANGES,
     VALID_POLARITIES,
-    VALID_SOURCES,
     VALID_THRESH_MODES,
+    load_saved_settings,
 )
 from .engine import TrackerEngine
 from .server import create_server
@@ -59,26 +61,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default=os.getenv("BITTRACKER_HOST", "0.0.0.0"), help="Bind address (default: 0.0.0.0)")
     p.add_argument("--port", type=int, default=int(os.getenv("BITTRACKER_PORT", "8080")), help="HTTP port (default: 8080)")
 
-    # Camera
-    p.add_argument(
-        "--source",
-        choices=VALID_SOURCES,
-        default=os.getenv("BITTRACKER_SOURCE", "auto"),
-        help="Camera backend (default: auto -> tries picamera2 then v4l2)",
-    )
-    p.add_argument(
-        "--device",
-        default=os.getenv("BITTRACKER_DEVICE", "0"),
-        help="V4L2 camera index/path or video file path (default: 0)",
-    )
-    p.add_argument("--width", type=int, default=int(os.getenv("BITTRACKER_WIDTH", "640")), help="Capture width (default: 640)")
-    p.add_argument("--height", type=int, default=int(os.getenv("BITTRACKER_HEIGHT", "480")), help="Capture height (default: 480)")
+    # Camera (Raspberry Pi Camera Module 3 / IMX708 via Picamera2)
+    p.add_argument("--width", type=int, default=int(os.getenv("BITTRACKER_WIDTH", "640")), help="Base capture width (default: 640)")
+    p.add_argument("--height", type=int, default=int(os.getenv("BITTRACKER_HEIGHT", "480")), help="Base capture height (default: 480)")
     p.add_argument("--fps", type=int, default=int(os.getenv("BITTRACKER_FPS", "30")), help="Target capture FPS (default: 30)")
+    p.add_argument("--no-video", action="store_true", default=os.getenv("BITTRACKER_VIDEO_ENABLED", "1") == "0", help="Disable MJPEG video and stream trace-only SSE at max frequency")
     p.add_argument("--stream-fps", type=int, default=int(os.getenv("BITTRACKER_STREAM_FPS", "20")), help="Max MJPEG stream FPS (default: 20)")
     p.add_argument("--jpeg-quality", type=int, default=int(os.getenv("BITTRACKER_JPEG_QUALITY", "75")), help="MJPEG quality 25..95 (default: 75)")
+    p.add_argument("--settings-file", default=os.getenv("BITTRACKER_SETTINGS_FILE", DEFAULT_SETTINGS_FILE), help="Path for saved settings JSON (default: settings.json)")
     p.add_argument("--flip-h", action="store_true", default=os.getenv("BITTRACKER_FLIP_H", "0") == "1", help="Mirror camera horizontally")
     p.add_argument("--flip-v", action="store_true", default=os.getenv("BITTRACKER_FLIP_V", "0") == "1", help="Flip camera vertically")
-    p.add_argument("--zoom", type=float, default=float(os.getenv("BITTRACKER_ZOOM", "1.0")), help="Digital zoom / crop factor 1.0..8.0 (cuts area to boost FPS, default: 1.0)")
+    p.add_argument("--zoom", type=float, default=float(os.getenv("BITTRACKER_ZOOM", "1.0")), help="Hardware ISP ScalerCrop zoom 1.0..8.0 (default: 1.0)")
     p.add_argument("--pan-x", type=float, default=float(os.getenv("BITTRACKER_PAN_X", "0.5")), help="Horizontal crop center 0.0..1.0 (default: 0.5)")
     p.add_argument("--pan-y", type=float, default=float(os.getenv("BITTRACKER_PAN_Y", "0.5")), help="Vertical crop center 0.0..1.0 (default: 0.5)")
     p.add_argument(
@@ -155,11 +148,10 @@ def main(argv: list[str] | None = None) -> int:
     cfg = TrackerConfig(
         host=args.host,
         port=args.port,
-        source=args.source,
-        device=args.device,
         width=args.width,
         height=args.height,
         fps=args.fps,
+        video_enabled=not args.no_video,
         stream_fps=args.stream_fps,
         jpeg_quality=args.jpeg_quality,
         flip_h=args.flip_h,
@@ -194,8 +186,13 @@ def main(argv: list[str] | None = None) -> int:
         log_level=str(args.log_level).upper(),
     ).clamped()
 
+    saved = load_saved_settings(args.settings_file)
+    if saved:
+        cfg = LiveConfig(cfg).update(saved)
+        log.info("Loaded saved settings from %s (%d keys)", args.settings_file, len(saved))
+
     log.info("Starting bittracker v%s (multi-target)", __version__)
-    engine = TrackerEngine(cfg)
+    engine = TrackerEngine(cfg, settings_path=args.settings_file)
 
     try:
         engine.start()
