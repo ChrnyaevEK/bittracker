@@ -16,8 +16,9 @@ Clean, single-responsibility modules inside `bittracker/`:
 - `association.py` — Pure-Python multi-target `TrackManager` (gated cost matching, stable `#ID` assignment, color palette, `min_confirm_frames` noise filtering, track lifecycle)
 - `renderer.py` — Persistent O(1) BGR trail layer + mask composited onto the MJPEG stream (constant render cost regardless of how many points have been drawn)
 - `tracker.py` — Thread-safe `MultiTargetTracker` composing detector, association manager, and persistent renderer
-- `engine.py` — Background capture/tracking loop, demand-driven JPEG encoding (zero encoding when no browser is viewing), and SSH console logging
-- `server.py` — Zero-dependency `ThreadingHTTPServer` serving the offline HTML UI, `/stream.mjpg`, SSE telemetry (`/api/events`), and JSON/CSV API
+- `engine.py` — Background capture/tracking loop, demand-driven WebRTC/JPEG encoding (zero encoding when no browser is viewing), and SSH console logging
+- `webrtc.py` — In-process `aiortc` WebRTC UDP video streamer (offline host-only ICE, zero-backlog latest-frame delivery)
+- `server.py` — Zero-dependency `ThreadingHTTPServer` serving the offline HTML UI, WebRTC signaling (`/api/webrtc/offer`), `/frame.jpg` fallback, SSE telemetry (`/api/events`), and JSON/CSV API
 - `__main__.py` — Application entry point and graceful signal handling
 
 ## Quick Start (Raspberry Pi OS / Debian)
@@ -31,7 +32,7 @@ chmod +x install.sh start.sh stop.sh
 ./install.sh
 ```
 
-`install.sh` installs precompiled Linux packages via `apt` (`python3`, `python3-opencv`, `python3-numpy`, and `python3-picamera2`). After installation, **no internet connection is needed**.
+`install.sh` installs `python3`, `python3-opencv`, `python3-numpy`, `python3-picamera2`, and `aiortc` (inside a local `.venv` with `--system-site-packages` so Debian Bookworm/Trixie system packages stay clean). After installation, **no internet connection is needed**.
 
 ### 2. Run (offline over SSH)
 
@@ -72,8 +73,9 @@ journalctl -u bittracker -f
 ## HTTP Endpoints
 
 - `GET /` — Offline pure HTML UI (reloading clears persistent trails and restarts tracking cleanly)
-- `GET /frame.jpg` — Single-frame JPEG long-poll (`?after=<seq>`) returning `X-Frame-Seq` (used by the web UI to prevent browser MJPEG freezes)
-- `GET /stream.mjpg` — Live MJPEG stream with persistent trails and active target markers (kept for external viewers)
+- `POST /api/webrtc/offer` — Offline LAN WebRTC signaling (`aiortc` UDP video stream; browser automatically falls back to `/frame.jpg` if `aiortc` is absent or UDP is blocked by an SSH tunnel)
+- `GET /frame.jpg` — Single-frame JPEG long-poll (`?after=<seq>`) returning `X-Frame-Seq` (automatic HTTP fallback)
+- `GET /stream.mjpg` — Live MJPEG stream (kept for external viewers)
 - `GET /api/config` / `POST /api/config` — Read or live-update tracking parameters
 - `POST /api/save-settings` — Save current live settings to `settings.json` (auto-loaded on restart)
 - `GET /api/events` — Server-Sent Events (~10 Hz with video on; **every tracked frame at max frequency** when `video_enabled=false`, including new trail segments)

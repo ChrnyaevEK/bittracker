@@ -242,8 +242,9 @@ class TrackManager:
                     confirmed_ids.append(tr.track_id)
                     self._flush_pending_points(tr, new_segments, new_trace_points)
             else:
+                min_step = 0.0 if cfg.trace_scroll else cfg.trace_min_step_px
                 self._append_confirmed_point(
-                    tr, timestamp, fx, fy, cand.diameter, cfg.trace_min_step_px, new_segments, new_trace_points
+                    tr, timestamp, fx, fy, cand.diameter, min_step, new_segments, new_trace_points
                 )
 
         # 4. Mark unmatched tracks as missed; prune expired tracks

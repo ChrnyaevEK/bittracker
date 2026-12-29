@@ -13,6 +13,7 @@ from .camera import Picamera2Backend
 from .config import DEFAULT_SETTINGS_FILE, LiveConfig, TrackerConfig, save_settings as write_settings_file
 from .scoring import compute_mm_metrics
 from .tracker import FrameResult, MultiTargetTracker
+from .webrtc import WebRTCManager
 
 log = logging.getLogger("bittracker")
 
@@ -36,9 +37,13 @@ class TrackerEngine:
         self._frame_cond = threading.Condition()
         self._latest_jpeg: Optional[bytes] = None
         self._jpeg_seq: int = 0
+        self._latest_bgr: Any = None
+        self._bgr_seq: int = 0
         self._stream_clients: int = 0
-        self._last_frame_req_ts: float = 0.0
+        self._webrtc_clients: int = 0
+        self._last_frame_req_ts: float = -10.0
         self._last_encode_ts: float = 0.0
+        self._webrtc = WebRTCManager(self)
 
         # Shared telemetry snapshot and per-frame notification for trace-only max-rate SSE
         self._status_cond = threading.Condition()
@@ -88,6 +93,7 @@ class TrackerEngine:
         self._start_ts = time.monotonic()
         self._stop_event.clear()
 
+        self._webrtc.start()
         self._thread = threading.Thread(target=self._run_loop, name="bittracker-loop", daemon=True)
         self._thread.start()
 
@@ -97,6 +103,7 @@ class TrackerEngine:
             self._frame_cond.notify_all()
         with self._status_cond:
             self._status_cond.notify_all()
+        self._webrtc.stop()
         if self._thread is not None:
             self._thread.join(timeout=3.0)
             self._thread = None
@@ -124,6 +131,31 @@ class TrackerEngine:
     def remove_sse_client(self) -> None:
         with self._status_cond:
             self._sse_clients = max(0, self._sse_clients - 1)
+
+    @property
+    def webrtc_available(self) -> bool:
+        return self._webrtc.available
+
+    def add_webrtc_client(self) -> None:
+        with self._frame_cond:
+            self._webrtc_clients += 1
+            count = self._webrtc_clients
+        log.info("WebRTC client connected (active: %d)", count)
+
+    def remove_webrtc_client(self) -> None:
+        with self._frame_cond:
+            self._webrtc_clients = max(0, self._webrtc_clients - 1)
+            count = self._webrtc_clients
+        log.info("WebRTC client disconnected (active: %d)", count)
+
+    def get_latest_bgr(self, last_seq: int = -1) -> tuple[Any, int]:
+        with self._frame_cond:
+            if last_seq >= 0 and self._bgr_seq == last_seq:
+                return None, self._bgr_seq
+            return self._latest_bgr, self._bgr_seq
+
+    def handle_webrtc_offer(self, sdp: str, sdp_type: str = "offer") -> Optional[dict[str, str]]:
+        return self._webrtc.handle_offer(sdp, sdp_type)
 
     def wait_for_jpeg(self, last_seq: int, timeout: float = 1.0) -> tuple[Optional[bytes], int]:
         with self._frame_cond:
@@ -170,6 +202,8 @@ class TrackerEngine:
 
     def notify_stream_state(self) -> None:
         """Wake waiting MJPEG/SSE threads immediately when video_enabled changes."""
+        if not self.live_config.snapshot().video_enabled:
+            self._webrtc.close_all()
         with self._frame_cond:
             self._frame_cond.notify_all()
         with self._status_cond:
@@ -326,7 +360,9 @@ class TrackerEngine:
 
             with self._frame_cond:
                 poll_active = (ts - self._last_frame_req_ts) < 2.0
-                clients = self._stream_clients + (1 if poll_active else 0)
+                http_clients = self._stream_clients + (1 if poll_active else 0)
+                webrtc_clients = self._webrtc_clients
+                clients = http_clients + webrtc_clients
             encode_interval = 1.0 / float(max(1, cfg.stream_fps))
             encode_due = cfg.video_enabled and clients > 0 and (ts - self._last_encode_ts) >= encode_interval
             want_mask = encode_due and cfg.view_mode == "processed"
@@ -359,20 +395,29 @@ class TrackerEngine:
             for tid in result.expired_ids:
                 log.info("TRACK #%d ENDED    (trail kept on stream until reload/clear)", tid)
 
-            # Demand-driven JPEG encoding (zero CPU overhead when video is disabled or no viewer is connected)
+            # Demand-driven rendering/encoding (skip JPEG completely when only WebRTC is connected)
             if encode_due:
                 base_gray = result.mask if (cfg.view_mode == "processed" and result.mask is not None) else gray
                 canvas = tracker.render_frame(base_gray, None if base_gray is result.mask else color, result, cfg)
-                ok, encoded = cv2.imencode(
-                    ".jpg",
-                    canvas,
-                    [int(cv2.IMWRITE_JPEG_QUALITY), int(cfg.jpeg_quality)],
-                )
-                if ok:
+                encoded_bytes = None
+                if http_clients > 0:
+                    ok, encoded = cv2.imencode(
+                        ".jpg",
+                        canvas,
+                        [int(cv2.IMWRITE_JPEG_QUALITY), int(cfg.jpeg_quality)],
+                    )
+                    if ok:
+                        encoded_bytes = encoded.tobytes()
+                bgr_copy = canvas.copy() if webrtc_clients > 0 else None
+                if encoded_bytes is not None or bgr_copy is not None:
                     self._last_encode_ts = ts
                     with self._frame_cond:
-                        self._latest_jpeg = encoded.tobytes()
-                        self._jpeg_seq += 1
+                        if encoded_bytes is not None:
+                            self._latest_jpeg = encoded_bytes
+                            self._jpeg_seq += 1
+                        if bgr_copy is not None:
+                            self._latest_bgr = bgr_copy
+                            self._bgr_seq += 1
                         self._frame_cond.notify_all()
 
             target_mm = float(cfg.target_diameter_mm)
@@ -429,6 +474,7 @@ class TrackerEngine:
                 "lens_position": self._live_lens_position,
                 "jpeg_seq": self._jpeg_seq,
                 "video_enabled": bool(cfg.video_enabled),
+                "webrtc_available": bool(self._webrtc.available),
             }
 
             with self._status_cond:

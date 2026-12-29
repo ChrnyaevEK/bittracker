@@ -8,7 +8,8 @@
     html, body { margin: 0; padding: 0; height: 100%; font-family: monospace; font-size: 13px; }
     .layout { display: flex; height: 100vh; width: 100vw; }
     .video { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; position: relative; background: #000; }
-    #stream { width: 100%; height: 100%; object-fit: contain; display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+    #webrtc-video { width: 100%; height: 100%; object-fit: contain; display: none; background: #000; image-rendering: pixelated; image-rendering: crisp-edges; }
+    #stream-canvas { width: 100%; height: 100%; object-fit: contain; display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
     #trace-canvas { width: 100%; height: 100%; object-fit: contain; display: none; background: #000; image-rendering: pixelated; image-rendering: crisp-edges; }
     #stream-fallback { display: none; position: absolute; color: #fff; background: #000; padding: 6px 10px; }
     #stream-fallback.visible { display: block; }
@@ -28,7 +29,8 @@
 <body>
   <div class="layout">
     <main class="video">
-      <img id="stream" alt="Live camera stream" />
+      <video id="webrtc-video" autoplay playsinline muted></video>
+      <canvas id="stream-canvas" width="640" height="480"></canvas>
       <canvas id="trace-canvas" width="640" height="480"></canvas>
       <div id="stream-fallback">Stream disconnected — retrying...</div>
     </main>
@@ -107,6 +109,29 @@
           </select>
         </div>
         <div class="row">
+          <label for="c-morph-order">Morph</label>
+          <select id="c-morph-order">
+            <option value="erode_dilate">Erode → Dilate</option>
+            <option value="dilate_erode">Dilate → Erode</option>
+          </select>
+        </div>
+        <div class="row">
+          <label for="c-morph-kernel">Kernel</label>
+          <select id="c-morph-kernel">
+            <option value="3">3x3</option>
+            <option value="5">5x5</option>
+            <option value="7">7x7</option>
+          </select>
+        </div>
+        <div class="row">
+          <label for="c-erode">Erode</label>
+          <input id="c-erode" type="number" min="0" max="10" step="1" />
+        </div>
+        <div class="row">
+          <label for="c-dilate">Dilate</label>
+          <input id="c-dilate" type="number" min="0" max="10" step="1" />
+        </div>
+        <div class="row">
           <label for="c-min-d">Min Ø (px)</label>
           <input id="c-min-d" type="number" min="1" max="200" step="0.5" />
         </div>
@@ -165,6 +190,11 @@
         <div><label><input id="c-kalman" type="checkbox" /> Kalman filter</label></div>
         <div><label><input id="c-shape" type="checkbox" /> Shape filter</label></div>
         <div><label><input id="c-show-trace" type="checkbox" /> Show trails</label></div>
+        <div><label><input id="c-trace-scroll" type="checkbox" /> Scroll trace</label></div>
+        <div class="row">
+          <label for="c-trace-scroll-px">Scroll (px/f)</label>
+          <input id="c-trace-scroll-px" type="number" min="1" max="20" step="1" />
+        </div>
         <div><label><input id="c-show-target-symbol" type="checkbox" checked /> Target symbol</label></div>
         <div><label><input id="c-show-labels" type="checkbox" /> Show labels</label></div>
       </fieldset>
@@ -233,7 +263,10 @@
 
       const el = (id) => document.getElementById(id);
 
-      const streamImg = el("stream");
+      const webrtcVideo = el("webrtc-video");
+      const streamCanvas = el("stream-canvas");
+      const streamCtx = streamCanvas.getContext("2d", { alpha: false });
+      streamCtx.imageSmoothingEnabled = false;
       const traceCanvas = el("trace-canvas");
       const traceCtx = traceCanvas.getContext("2d");
       traceCtx.imageSmoothingEnabled = false;
@@ -242,6 +275,11 @@
       trailCanvas.height = traceCanvas.height;
       const trailCtx = trailCanvas.getContext("2d");
       trailCtx.imageSmoothingEnabled = false;
+      const shiftCanvas = document.createElement("canvas");
+      shiftCanvas.width = traceCanvas.width;
+      shiftCanvas.height = traceCanvas.height;
+      const shiftCtx = shiftCanvas.getContext("2d");
+      shiftCtx.imageSmoothingEnabled = false;
 
       const streamFallback = el("stream-fallback");
       const stateText = el("state-text");
@@ -249,10 +287,20 @@
       const btnFocusLock = el("btn-focus-lock");
       let focusLocked = false;
       let videoEnabled = true;
+      let webrtcSupported = typeof RTCPeerConnection === "function";
+      let webrtcPC = null;
+      let webrtcActive = false;
+      let webrtcConnecting = false;
+      let webrtcConnectTimer = null;
+      let webrtcRetryTimer = null;
+      let webrtcLastFrameTs = 0;
+      let webrtcLastVideoTime = -1;
+      let webrtcGen = 0;
+      let frameLoopGen = 0;
       let frameLoopActive = false;
       let frameSeq = -1;
       let frameAbort = null;
-      let currentObjUrl = null;
+      let lastFrameAttemptTs = 0;
       let consecutiveFrameErrors = 0;
       let traceRafId = null;
       let latestTargets = [];
@@ -282,6 +330,10 @@
         adaptive_c: el("c-adaptive-c"),
         fixed_threshold: el("c-fixed-thresh"),
         blur_ksize: el("c-blur"),
+        morph_order: el("c-morph-order"),
+        morph_kernel: el("c-morph-kernel"),
+        erode_iters: el("c-erode"),
+        dilate_iters: el("c-dilate"),
         min_diameter: el("c-min-d"),
         max_diameter: el("c-max-d"),
         target_diameter_mm: el("c-target-mm"),
@@ -297,6 +349,8 @@
         kalman_enabled: el("c-kalman"),
         shape_filter: el("c-shape"),
         show_trace: el("c-show-trace"),
+        trace_scroll: el("c-trace-scroll"),
+        trace_scroll_px: el("c-trace-scroll-px"),
         show_target_symbol: el("c-show-target-symbol"),
         show_labels: el("c-show-labels"),
         fps: el("c-fps"),
@@ -326,10 +380,13 @@
       function clearTraceCanvas() {
         trailCtx.imageSmoothingEnabled = false;
         traceCtx.imageSmoothingEnabled = false;
+        shiftCtx.imageSmoothingEnabled = false;
         trailCtx.fillStyle = "#000";
         trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
         traceCtx.fillStyle = "#000";
         traceCtx.fillRect(0, 0, traceCanvas.width, traceCanvas.height);
+        shiftCtx.fillStyle = "#000";
+        shiftCtx.fillRect(0, 0, shiftCanvas.width, shiftCanvas.height);
       }
 
       function ensureCanvasSize(w, h) {
@@ -339,18 +396,14 @@
           traceCanvas.height = h;
           trailCanvas.width = w;
           trailCanvas.height = h;
+          shiftCanvas.width = w;
+          shiftCanvas.height = h;
           clearTraceCanvas();
         }
       }
 
-      function revokeCurrentObjUrl() {
-        if (currentObjUrl) {
-          URL.revokeObjectURL(currentObjUrl);
-          currentObjUrl = null;
-        }
-      }
-
       function stopFrameLoop() {
+        frameLoopGen += 1;
         frameLoopActive = false;
         if (frameAbort) {
           frameAbort.abort();
@@ -363,81 +416,289 @@
         return new Promise((resolve) => setTimeout(resolve, ms));
       }
 
-      function decodeImageUrl(url) {
-        return new Promise((resolve) => {
-          const prev = currentObjUrl;
-          currentObjUrl = url;
-          let settled = false;
-          const finish = (ok) => {
-            if (settled) return;
-            settled = true;
-            if (prev && prev !== url) URL.revokeObjectURL(prev);
-            if (!ok && currentObjUrl === url) {
-              URL.revokeObjectURL(url);
-              currentObjUrl = null;
-            }
-            resolve(ok);
-          };
-          streamImg.onload = () => finish(true);
-          streamImg.onerror = () => finish(false);
-          streamImg.src = url;
+      function withTimeout(promise, ms, label) {
+        return new Promise((resolve, reject) => {
+          const id = setTimeout(() => reject(new Error(label + " timeout")), ms);
+          promise.then(
+            (v) => { clearTimeout(id); resolve(v); },
+            (e) => { clearTimeout(id); reject(e); }
+          );
         });
       }
 
-      async function startFrameLoop() {
-        if (frameLoopActive || !videoEnabled) return;
+      function drawVideoSource(src, w, h) {
+        if (streamCanvas.width !== w || streamCanvas.height !== h) {
+          streamCanvas.width = w;
+          streamCanvas.height = h;
+          streamCtx.imageSmoothingEnabled = false;
+        }
+        streamCtx.drawImage(src, 0, 0);
+      }
+
+      async function decodeAndDrawBlob(blob, gen) {
+        if (typeof createImageBitmap === "function") {
+          const bitmap = await withTimeout(createImageBitmap(blob), 1500, "bitmap decode");
+          try {
+            if (gen === frameLoopGen && videoEnabled) {
+              drawVideoSource(bitmap, bitmap.width, bitmap.height);
+            }
+          } finally {
+            bitmap.close();
+          }
+          return;
+        }
+
+        // Fallback for older browsers without createImageBitmap (strictly timed).
+        const url = URL.createObjectURL(blob);
+        try {
+          await withTimeout(
+            new Promise((resolve, reject) => {
+              const img = new Image();
+              img.onload = () => {
+                if (gen === frameLoopGen && videoEnabled) {
+                  drawVideoSource(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+                }
+                resolve();
+              };
+              img.onerror = () => reject(new Error("img decode failed"));
+              img.src = url;
+            }),
+            1500,
+            "img decode"
+          );
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+
+      async function startFrameLoop(forceRestart) {
+        if (forceRestart) {
+          stopFrameLoop();
+          frameSeq = -1;
+        } else if (frameLoopActive || !videoEnabled) {
+          return;
+        }
+        if (!videoEnabled) return;
+
+        const gen = ++frameLoopGen;
         frameLoopActive = true;
         consecutiveFrameErrors = 0;
 
-        while (frameLoopActive && videoEnabled) {
+        while (gen === frameLoopGen && videoEnabled) {
+          lastFrameAttemptTs = Date.now();
           const controller = new AbortController();
           frameAbort = controller;
-          const timeoutId = setTimeout(() => controller.abort(), 3500);
+          // Keep timeout armed through BOTH headers fetch AND body blob() read.
+          const timeoutId = setTimeout(() => controller.abort(), 2500);
           try {
             const res = await fetch("/frame.jpg?after=" + frameSeq, {
               cache: "no-store",
               signal: controller.signal,
             });
-            clearTimeout(timeoutId);
-            if (!frameLoopActive || !videoEnabled) break;
+            if (gen !== frameLoopGen || !videoEnabled) {
+              clearTimeout(timeoutId);
+              break;
+            }
 
             if (res.status === 204) {
+              clearTimeout(timeoutId);
               consecutiveFrameErrors = 0;
               await sleepMs(20);
               continue;
             }
             if (!res.ok) {
+              clearTimeout(timeoutId);
               throw new Error("HTTP " + res.status);
             }
 
             const seqHeader = res.headers.get("X-Frame-Seq");
             const blob = await res.blob();
-            if (!frameLoopActive || !videoEnabled) break;
+            clearTimeout(timeoutId);
+            if (gen !== frameLoopGen || !videoEnabled) break;
 
             if (seqHeader !== null) {
               const parsed = Number(seqHeader);
               if (Number.isFinite(parsed)) frameSeq = parsed;
             }
 
-            const url = URL.createObjectURL(blob);
-            const ok = await decodeImageUrl(url);
-            if (!ok) throw new Error("decode failed");
+            await decodeAndDrawBlob(blob, gen);
+            if (gen !== frameLoopGen || !videoEnabled) break;
 
             consecutiveFrameErrors = 0;
             streamFallback.classList.remove("visible");
           } catch (err) {
             clearTimeout(timeoutId);
-            if (!frameLoopActive || !videoEnabled) break;
+            if (gen !== frameLoopGen || !videoEnabled) break;
+            frameSeq = -1; // next retry pulls newest frame immediately
             consecutiveFrameErrors += 1;
             if (consecutiveFrameErrors >= 2) {
               streamFallback.classList.add("visible");
             }
-            await sleepMs(Math.min(1200, 150 * consecutiveFrameErrors));
+            await sleepMs(Math.min(800, 100 * consecutiveFrameErrors));
           } finally {
             if (frameAbort === controller) frameAbort = null;
           }
         }
-        frameLoopActive = false;
+        if (gen === frameLoopGen) frameLoopActive = false;
+      }
+
+      function stopWebRTC(clearRetry) {
+        webrtcGen += 1;
+        webrtcActive = false;
+        webrtcConnecting = false;
+        if (webrtcConnectTimer) {
+          clearTimeout(webrtcConnectTimer);
+          webrtcConnectTimer = null;
+        }
+        if (clearRetry && webrtcRetryTimer) {
+          clearTimeout(webrtcRetryTimer);
+          webrtcRetryTimer = null;
+        }
+        if (webrtcPC) {
+          try { webrtcPC.close(); } catch {}
+          webrtcPC = null;
+        }
+        webrtcVideo.srcObject = null;
+        webrtcVideo.style.display = "none";
+      }
+
+      function scheduleWebRTCRetry(delayMs) {
+        if (!videoEnabled || !webrtcSupported || webrtcRetryTimer) return;
+        webrtcRetryTimer = setTimeout(() => {
+          webrtcRetryTimer = null;
+          if (videoEnabled && webrtcSupported && !webrtcActive && !webrtcConnecting) {
+            startWebRTC();
+          }
+        }, delayMs);
+      }
+
+      function trackWebRTCVideoFrame(gen) {
+        if (typeof webrtcVideo.requestVideoFrameCallback !== "function") return;
+        const onFrame = () => {
+          if (gen !== webrtcGen || !webrtcActive) return;
+          webrtcLastFrameTs = Date.now();
+          webrtcVideo.requestVideoFrameCallback(onFrame);
+        };
+        webrtcVideo.requestVideoFrameCallback(onFrame);
+      }
+
+      function waitForIceComplete(pc, timeoutMs) {
+        if (pc.iceGatheringState === "complete") return Promise.resolve();
+        return new Promise((resolve) => {
+          const timer = setTimeout(resolve, timeoutMs);
+          const check = () => {
+            if (pc.iceGatheringState === "complete") {
+              clearTimeout(timer);
+              pc.removeEventListener("icegatheringstatechange", check);
+              resolve();
+            }
+          };
+          pc.addEventListener("icegatheringstatechange", check);
+        });
+      }
+
+      async function startWebRTC() {
+        if (!videoEnabled || !webrtcSupported || webrtcActive || webrtcConnecting) return;
+        if (webrtcRetryTimer) {
+          clearTimeout(webrtcRetryTimer);
+          webrtcRetryTimer = null;
+        }
+
+        const gen = ++webrtcGen;
+        webrtcConnecting = true;
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        webrtcPC = pc;
+
+        // If UDP ICE cannot connect (e.g., SSH port forward), stay smoothly on /frame.jpg.
+        webrtcConnectTimer = setTimeout(() => {
+          if (gen !== webrtcGen || webrtcActive) return;
+          stopWebRTC(false);
+          if (videoEnabled) startFrameLoop(false);
+          scheduleWebRTCRetry(10000);
+        }, 4000);
+
+        pc.ontrack = (ev) => {
+          if (gen !== webrtcGen || !videoEnabled) return;
+          const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
+          webrtcVideo.srcObject = stream;
+          webrtcVideo.play().catch(() => {});
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (gen !== webrtcGen) return;
+          const st = pc.connectionState;
+          if (st === "connected") {
+            if (webrtcConnectTimer) {
+              clearTimeout(webrtcConnectTimer);
+              webrtcConnectTimer = null;
+            }
+            webrtcConnecting = false;
+            webrtcActive = true;
+            webrtcLastFrameTs = Date.now();
+            webrtcLastVideoTime = webrtcVideo.currentTime || 0;
+            stopFrameLoop();
+            streamCanvas.style.display = "none";
+            traceCanvas.style.display = "none";
+            webrtcVideo.style.display = "block";
+            streamFallback.classList.remove("visible");
+            trackWebRTCVideoFrame(gen);
+          } else if (st === "failed" || st === "closed") {
+            stopWebRTC(false);
+            if (videoEnabled) {
+              streamCanvas.style.display = "block";
+              startFrameLoop(false);
+              scheduleWebRTCRetry(3500);
+            }
+          }
+        };
+
+        try {
+          pc.addTransceiver("video", { direction: "recvonly" });
+          const offer = await pc.createOffer();
+          if (gen !== webrtcGen || !videoEnabled) {
+            pc.close();
+            return;
+          }
+          await pc.setLocalDescription(offer);
+          await waitForIceComplete(pc, 2000);
+          if (gen !== webrtcGen || !videoEnabled) {
+            pc.close();
+            return;
+          }
+
+          const res = await fetch("/api/webrtc/offer", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type }),
+          });
+          if (gen !== webrtcGen || !videoEnabled) {
+            pc.close();
+            return;
+          }
+          if (res.status === 503) {
+            // Server does not have aiortc installed — use /frame.jpg permanently for this session.
+            webrtcSupported = false;
+            stopWebRTC(true);
+            return;
+          }
+          if (res.status === 204 || !res.ok) {
+            throw new Error("offer HTTP " + res.status);
+          }
+          const answer = await res.json();
+          if (gen !== webrtcGen || !videoEnabled) {
+            pc.close();
+            return;
+          }
+          await pc.setRemoteDescription(answer);
+        } catch {
+          if (gen !== webrtcGen) return;
+          stopWebRTC(false);
+          if (videoEnabled) {
+            streamCanvas.style.display = "block";
+            startFrameLoop(false);
+            scheduleWebRTCRetry(6000);
+          }
+        }
       }
 
       function applyVideoMode(enabled) {
@@ -445,15 +706,15 @@
         videoEnabled = next;
         if (videoEnabled) {
           traceCanvas.style.display = "none";
-          streamImg.style.display = "block";
-          startFrameLoop();
+          if (!webrtcActive) {
+            streamCanvas.style.display = "block";
+            startFrameLoop(false);
+          }
+          startWebRTC();
         } else {
+          stopWebRTC(true);
           stopFrameLoop();
-          streamImg.style.display = "none";
-          streamImg.onload = null;
-          streamImg.onerror = null;
-          streamImg.removeAttribute("src");
-          revokeCurrentObjUrl();
+          streamCanvas.style.display = "none";
           traceCanvas.style.display = "block";
           scheduleTraceDraw();
         }
@@ -520,13 +781,25 @@
         if (s.cleared) clearTraceCanvas();
 
         const width = Math.max(1, Number(inputs.trace_width.value || 1));
+        const scrollDy = (inputs.show_trace.checked && inputs.trace_scroll.checked)
+          ? Math.max(1, Math.min(trailCanvas.height, Math.round(Number(inputs.trace_scroll_px.value || 1))))
+          : 0;
+        if (scrollDy > 0) {
+          shiftCtx.drawImage(trailCanvas, 0, 0);
+          trailCtx.fillStyle = "#000";
+          trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
+          if (scrollDy < trailCanvas.height) {
+            trailCtx.drawImage(shiftCanvas, 0, scrollDy);
+          }
+        }
         if (Array.isArray(s.seg) && s.seg.length > 0 && inputs.show_trace.checked) {
           trailCtx.lineWidth = width;
           trailCtx.lineCap = width === 1 ? "butt" : "round";
           for (const seg of s.seg) {
+            const sy0 = seg[3] + scrollDy;
             if (width === 1) {
               const x0 = Math.round(seg[2]);
-              const y0 = Math.round(seg[3]);
+              const y0 = Math.round(sy0);
               const x1 = Math.round(seg[4]);
               const y1 = Math.round(seg[5]);
               trailCtx.fillStyle = seg[1];
@@ -542,7 +815,7 @@
             } else {
               trailCtx.strokeStyle = seg[1];
               trailCtx.beginPath();
-              trailCtx.moveTo(seg[2], seg[3]);
+              trailCtx.moveTo(seg[2], sy0);
               trailCtx.lineTo(seg[4], seg[5]);
               trailCtx.stroke();
             }
@@ -632,6 +905,10 @@
         inputs.fixed_threshold.value = cfg.fixed_threshold;
         valFixed.textContent = String(cfg.fixed_threshold);
         inputs.blur_ksize.value = String(cfg.blur_ksize ?? 3);
+        inputs.morph_order.value = cfg.morph_order === "dilate_erode" ? "dilate_erode" : "erode_dilate";
+        inputs.morph_kernel.value = String(cfg.morph_kernel ?? 3);
+        inputs.erode_iters.value = cfg.erode_iters ?? 0;
+        inputs.dilate_iters.value = cfg.dilate_iters ?? 0;
         inputs.min_diameter.value = cfg.min_diameter;
         inputs.max_diameter.value = cfg.max_diameter;
         inputs.target_diameter_mm.value = cfg.target_diameter_mm ?? 0;
@@ -648,6 +925,8 @@
         inputs.kalman_enabled.checked = cfg.kalman_enabled !== false;
         inputs.shape_filter.checked = cfg.shape_filter !== false;
         inputs.show_trace.checked = Boolean(cfg.show_trace);
+        inputs.trace_scroll.checked = Boolean(cfg.trace_scroll);
+        inputs.trace_scroll_px.value = cfg.trace_scroll_px ?? 1;
         inputs.show_target_symbol.checked = cfg.show_target_symbol !== false;
         inputs.show_labels.checked = Boolean(cfg.show_labels);
         inputs.fps.value = cfg.fps ?? 30;
@@ -722,6 +1001,10 @@
       inputs.fixed_threshold.addEventListener("input", () => { valFixed.textContent = inputs.fixed_threshold.value; });
       inputs.fixed_threshold.addEventListener("change", () => patchConfig({ fixed_threshold: Number(inputs.fixed_threshold.value) }));
       inputs.blur_ksize.addEventListener("change", () => patchConfig({ blur_ksize: Number(inputs.blur_ksize.value) }));
+      inputs.morph_order.addEventListener("change", () => patchConfig({ morph_order: inputs.morph_order.value }));
+      inputs.morph_kernel.addEventListener("change", () => patchConfig({ morph_kernel: Number(inputs.morph_kernel.value) }));
+      inputs.erode_iters.addEventListener("change", () => patchConfig({ erode_iters: Number(inputs.erode_iters.value) }));
+      inputs.dilate_iters.addEventListener("change", () => patchConfig({ dilate_iters: Number(inputs.dilate_iters.value) }));
       inputs.min_diameter.addEventListener("change", () => patchConfig({ min_diameter: Number(inputs.min_diameter.value) }));
       inputs.max_diameter.addEventListener("change", () => patchConfig({ max_diameter: Number(inputs.max_diameter.value) }));
       inputs.target_diameter_mm.addEventListener("change", () => patchConfig({ target_diameter_mm: Number(inputs.target_diameter_mm.value) }));
@@ -738,6 +1021,8 @@
       inputs.kalman_enabled.addEventListener("change", () => patchConfig({ kalman_enabled: inputs.kalman_enabled.checked }));
       inputs.shape_filter.addEventListener("change", () => patchConfig({ shape_filter: inputs.shape_filter.checked }));
       inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
+      inputs.trace_scroll.addEventListener("change", () => patchConfig({ trace_scroll: inputs.trace_scroll.checked }));
+      inputs.trace_scroll_px.addEventListener("change", () => patchConfig({ trace_scroll_px: Number(inputs.trace_scroll_px.value) }));
       inputs.show_target_symbol.addEventListener("change", () => {
         if (!videoEnabled) scheduleTraceDraw();
         patchConfig({ show_target_symbol: inputs.show_target_symbol.checked });
@@ -815,9 +1100,41 @@
         startPolling();
       }
 
+      // Watchdog: recover stalled WebRTC video OR stalled HTTP /frame.jpg fallback automatically.
+      setInterval(() => {
+        if (!videoEnabled) return;
+        if (webrtcActive) {
+          const curTime = webrtcVideo.currentTime || 0;
+          if (curTime > webrtcLastVideoTime) {
+            webrtcLastVideoTime = curTime;
+            webrtcLastFrameTs = Date.now();
+          } else if (Date.now() - webrtcLastFrameTs > 3500) {
+            stopWebRTC(false);
+            streamCanvas.style.display = "block";
+            startFrameLoop(true);
+            scheduleWebRTCRetry(2500);
+          }
+          return;
+        }
+        if (!frameLoopActive || Date.now() - lastFrameAttemptTs > 4500) {
+          startFrameLoop(true);
+        }
+      }, 1500);
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && videoEnabled) {
+          if (webrtcActive) {
+            webrtcVideo.play().catch(() => {});
+          } else {
+            if (Date.now() - lastFrameAttemptTs > 2000) startFrameLoop(true);
+            startWebRTC();
+          }
+        }
+      });
+
       window.addEventListener("pagehide", () => {
+        stopWebRTC(true);
         stopFrameLoop();
-        revokeCurrentObjUrl();
         if (sseSource) {
           sseSource.close();
           sseSource = null;
@@ -825,7 +1142,11 @@
       });
 
       loadConfig().finally(() => {
-        if (videoEnabled) startFrameLoop();
+        if (videoEnabled) {
+          streamCanvas.style.display = "block";
+          startFrameLoop(false);
+          startWebRTC();
+        }
       });
     })();
   </script>

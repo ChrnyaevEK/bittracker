@@ -15,6 +15,7 @@ VALID_THRESH_MODES = ("adaptive", "fixed")
 VALID_AF_MODES = ("continuous", "auto", "manual")
 VALID_AF_RANGES = ("full", "macro", "normal")
 VALID_VIEW_MODES = ("raw", "processed")
+VALID_MORPH_ORDERS = ("erode_dilate", "dilate_erode")
 
 
 @dataclass
@@ -51,6 +52,10 @@ class TrackerConfig:
     adaptive_c: int = 18  # contrast offset for adaptive threshold
     fixed_threshold: int = 200  # 0..255 for fixed threshold mode
     blur_ksize: int = 3  # 0 (off), 3, or 5
+    morph_kernel: int = 3  # elliptical kernel size: 3, 5, or 7
+    morph_order: str = "erode_dilate"  # erode_dilate (open) | dilate_erode (close)
+    erode_iters: int = 0  # 0..10 (0 = off)
+    dilate_iters: int = 0  # 0..10 (0 = off)
     detect_scale: float = 1.0  # 0.5..1.0 downscale factor for faster full-frame detection
 
     # Shape & size gates (diameter in full-resolution pixels)
@@ -76,6 +81,8 @@ class TrackerConfig:
     # Persistent trail & overlays
     trace_width: int = 2  # line thickness in pixels (1..10; 1 = crisp pixel-level trail)
     trace_min_step_px: float = 0.75  # minimum movement before recording a new CSV point (0 = every move)
+    trace_scroll: bool = False  # waterfall/spectrograph mode: pull old trails downward every frame
+    trace_scroll_px: int = 1  # vertical pixels to shift old trails downward per frame (1..20)
     max_trace_points: int = 200000  # generous cap for CSV/JSON export history
     show_overlay: bool = True
     show_trace: bool = True
@@ -125,6 +132,18 @@ class TrackerConfig:
         else:
             c.blur_ksize = 5
 
+        mk = int(c.morph_kernel)
+        if mk <= 3:
+            c.morph_kernel = 3
+        elif mk <= 5:
+            c.morph_kernel = 5
+        else:
+            c.morph_kernel = 7
+        if c.morph_order not in VALID_MORPH_ORDERS:
+            c.morph_order = "erode_dilate"
+        c.erode_iters = max(0, min(10, int(c.erode_iters)))
+        c.dilate_iters = max(0, min(10, int(c.dilate_iters)))
+
         c.min_diameter = max(1.0, min(400.0, float(c.min_diameter)))
         c.max_diameter = max(c.min_diameter + 1.0, min(600.0, float(c.max_diameter)))
         c.target_diameter_mm = max(0.0, min(1000.0, float(c.target_diameter_mm)))
@@ -143,6 +162,7 @@ class TrackerConfig:
 
         c.trace_width = max(1, min(10, int(c.trace_width)))
         c.trace_min_step_px = max(0.0, min(20.0, float(c.trace_min_step_px)))
+        c.trace_scroll_px = max(1, min(20, int(c.trace_scroll_px)))
         c.max_trace_points = max(100, min(1_000_000, int(c.max_trace_points)))
         c.log_interval = max(0.0, min(60.0, float(c.log_interval)))
         return c
@@ -160,6 +180,10 @@ LIVE_CONFIG_KEYS = {
     "adaptive_c",
     "fixed_threshold",
     "blur_ksize",
+    "morph_kernel",
+    "morph_order",
+    "erode_iters",
+    "dilate_iters",
     "detect_scale",
     "min_diameter",
     "max_diameter",
@@ -179,6 +203,8 @@ LIVE_CONFIG_KEYS = {
     "measurement_noise",
     "trace_width",
     "trace_min_step_px",
+    "trace_scroll",
+    "trace_scroll_px",
     "show_overlay",
     "show_trace",
     "show_target_symbol",

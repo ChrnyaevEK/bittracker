@@ -27,6 +27,15 @@ class CircleDetector:
 
         self._cv2 = cv2
         self._np = np
+        self._morph_kernels: dict[int, object] = {}
+
+    def _get_morph_kernel(self, ksize: int):
+        k = int(ksize)
+        kernel = self._morph_kernels.get(k)
+        if kernel is None:
+            kernel = self._cv2.getStructuringElement(self._cv2.MORPH_ELLIPSE, (k, k))
+            self._morph_kernels[k] = kernel
+        return kernel
 
     def detect(self, gray, cfg: TrackerConfig, capture_mask: bool = False):
         """Run detection on a grayscale frame and return deduplicated candidates in full-res coords.
@@ -132,6 +141,19 @@ class CircleDetector:
                     block,
                     cfg.adaptive_c,
                 )
+
+        if cfg.erode_iters > 0 or cfg.dilate_iters > 0:
+            kernel = self._get_morph_kernel(cfg.morph_kernel)
+            if cfg.morph_order == "dilate_erode":
+                if cfg.dilate_iters > 0:
+                    mask = cv2.dilate(mask, kernel, iterations=cfg.dilate_iters)
+                if cfg.erode_iters > 0:
+                    mask = cv2.erode(mask, kernel, iterations=cfg.erode_iters)
+            else:
+                if cfg.erode_iters > 0:
+                    mask = cv2.erode(mask, kernel, iterations=cfg.erode_iters)
+                if cfg.dilate_iters > 0:
+                    mask = cv2.dilate(mask, kernel, iterations=cfg.dilate_iters)
 
         res = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         contours = res[0] if len(res) == 2 else res[1]

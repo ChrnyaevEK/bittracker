@@ -69,16 +69,25 @@ class TestConfig(unittest.TestCase):
             af_range="invalid",
             lens_position=99.0,
             trace_width=25,
+            trace_scroll_px=99,
             zoom=99.0,
             pan_x=-2.0,
             pan_y=3.0,
             view_mode="invalid",
+            morph_kernel=4,
+            morph_order="invalid",
+            erode_iters=-2,
+            dilate_iters=99,
         ).clamped()
         self.assertEqual(cfg.port, 65535)
         self.assertEqual(cfg.adaptive_block_size % 2, 1)
         self.assertEqual(cfg.min_diameter, 1.0)
         self.assertGreater(cfg.max_diameter, cfg.min_diameter)
         self.assertEqual(cfg.blur_ksize, 5)
+        self.assertEqual(cfg.morph_kernel, 5)
+        self.assertEqual(cfg.morph_order, "erode_dilate")
+        self.assertEqual(cfg.erode_iters, 0)
+        self.assertEqual(cfg.dilate_iters, 10)
         self.assertEqual(cfg.detect_scale, 0.25)
         self.assertEqual(cfg.max_targets, 64)
         self.assertEqual(cfg.polarity, "bright")
@@ -87,6 +96,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.view_mode, "raw")
         self.assertEqual(cfg.lens_position, 15.0)
         self.assertEqual(cfg.trace_width, 10)
+        self.assertEqual(cfg.trace_scroll_px, 20)
         self.assertEqual(cfg.zoom, 8.0)
         self.assertEqual(cfg.pan_x, 0.0)
         self.assertEqual(cfg.pan_y, 1.0)
@@ -139,6 +149,12 @@ class TestConfig(unittest.TestCase):
                 "pan_y": 0.75,
                 "video_enabled": False,
                 "view_mode": "processed",
+                "morph_kernel": 7,
+                "morph_order": "dilate_erode",
+                "erode_iters": 2,
+                "dilate_iters": 3,
+                "trace_scroll": True,
+                "trace_scroll_px": 4,
                 "show_target_symbol": False,
                 "fps": 120,
             }
@@ -154,6 +170,12 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(updated.pan_y, 0.75)
         self.assertFalse(updated.video_enabled)
         self.assertEqual(updated.view_mode, "processed")
+        self.assertEqual(updated.morph_kernel, 7)
+        self.assertEqual(updated.morph_order, "dilate_erode")
+        self.assertEqual(updated.erode_iters, 2)
+        self.assertEqual(updated.dilate_iters, 3)
+        self.assertTrue(updated.trace_scroll)
+        self.assertEqual(updated.trace_scroll_px, 4)
         self.assertFalse(updated.show_target_symbol)
         self.assertEqual(updated.fps, 120)
         self.assertEqual(updated.port, 8080)
@@ -181,8 +203,14 @@ class TestConfig(unittest.TestCase):
                 polarity="dark",
                 video_enabled=False,
                 view_mode="processed",
+                morph_kernel=5,
+                morph_order="dilate_erode",
+                erode_iters=1,
+                dilate_iters=2,
                 show_target_symbol=False,
                 trace_width=1,
+                trace_scroll=True,
+                trace_scroll_px=3,
                 target_diameter_mm=12.5,
                 port=9999,
             ).clamped()
@@ -192,8 +220,14 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(loaded["polarity"], "dark")
             self.assertFalse(loaded["video_enabled"])
             self.assertEqual(loaded["view_mode"], "processed")
+            self.assertEqual(loaded["morph_kernel"], 5)
+            self.assertEqual(loaded["morph_order"], "dilate_erode")
+            self.assertEqual(loaded["erode_iters"], 1)
+            self.assertEqual(loaded["dilate_iters"], 2)
             self.assertFalse(loaded["show_target_symbol"])
             self.assertEqual(loaded["trace_width"], 1)
+            self.assertTrue(loaded["trace_scroll"])
+            self.assertEqual(loaded["trace_scroll_px"], 3)
             self.assertEqual(loaded["target_diameter_mm"], 12.5)
             self.assertNotIn("port", loaded)
             self.assertEqual(load_saved_settings(Path(tmp) / "missing.json"), {})
@@ -345,6 +379,20 @@ class TestMultiTargetAssociation(unittest.TestCase):
         self.assertEqual(tr.x, 104.75)
         self.assertEqual(tr.y, 199.0)
 
+    def test_trace_scroll_emits_segments_for_stationary_target(self) -> None:
+        cfg = TrackerConfig(
+            kalman_enabled=False,
+            min_confirm_frames=1,
+            trace_min_step_px=5.0,
+            trace_scroll=True,
+            trace_scroll_px=2,
+        ).clamped()
+        mgr = TrackManager()
+        ev1 = mgr.update([_cand(100.0, 120.0)], 0.0, cfg)
+        ev2 = mgr.update([_cand(100.0, 120.0)], 0.033, cfg)
+        self.assertEqual(len(ev1.new_segments), 1)
+        self.assertEqual(len(ev2.new_segments), 1)
+
 
 class _DummyEngine:
     def __init__(self) -> None:
@@ -359,9 +407,15 @@ class _DummyEngine:
         self.sse_clients = 0
         self.jpeg_seq = 7
         self.jpeg_bytes = b"\xff\xd8\xff\xd9"
+        self.webrtc_available = False
+        self.webrtc_offers = 0
 
     def is_stopped(self) -> bool:
         return True
+
+    def handle_webrtc_offer(self, sdp: str, sdp_type: str = "offer"):
+        self.webrtc_offers += 1
+        return {"sdp": "v=0\r\nanswer\r\n", "type": "answer"}
 
     def notify_stream_state(self) -> None:
         self.notify_calls += 1
@@ -439,9 +493,19 @@ class TestHTTPServer(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 html = resp.read().decode("utf-8")
                 self.assertIn("/frame.jpg", html)
+                self.assertIn("/api/webrtc/offer", html)
+                self.assertIn("webrtc-video", html)
+                self.assertIn("stream-canvas", html)
+                self.assertIn("createImageBitmap", html)
                 self.assertNotIn('src="/stream.mjpg"', html)
                 self.assertIn("c-show-target-symbol", html)
+                self.assertIn("c-trace-scroll", html)
+                self.assertIn("c-trace-scroll-px", html)
                 self.assertIn("c-view-mode", html)
+                self.assertIn("c-morph-order", html)
+                self.assertIn("c-morph-kernel", html)
+                self.assertIn("c-erode", html)
+                self.assertIn("c-dilate", html)
                 self.assertIn("image-rendering: pixelated", html)
                 self.assertIn("c-zoom", html)
                 self.assertNotIn("targets-list", html)
@@ -523,6 +587,28 @@ class TestHTTPServer(unittest.TestCase):
                 self.assertTrue(body["ok"])
                 self.assertEqual(engine.save_calls, 1)
 
+            with urlopen(f"http://127.0.0.1:{port}/api/health") as resp:
+                health = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(health["ok"])
+                self.assertFalse(health["webrtc"])
+
+            offer_req = Request(
+                f"http://127.0.0.1:{port}/api/webrtc/offer",
+                data=json.dumps({"sdp": "v=0\r\n", "type": "offer"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(Exception) as ctx:
+                urlopen(offer_req)
+            self.assertEqual(getattr(ctx.exception, "code", None), 503)
+
+            engine.webrtc_available = True
+            with urlopen(offer_req) as resp:
+                self.assertEqual(resp.status, 200)
+                ans = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(ans["type"], "answer")
+                self.assertEqual(engine.webrtc_offers, 1)
+
             vid_req = Request(
                 f"http://127.0.0.1:{port}/api/config",
                 data=json.dumps({"video_enabled": False}).encode("utf-8"),
@@ -533,6 +619,8 @@ class TestHTTPServer(unittest.TestCase):
                 updated = json.loads(resp.read().decode("utf-8"))
                 self.assertFalse(updated["video_enabled"])
             self.assertEqual(engine.notify_calls, 1)
+            with urlopen(offer_req) as resp:
+                self.assertEqual(resp.status, 204)
             with urlopen(f"http://127.0.0.1:{port}/frame.jpg") as resp:
                 self.assertEqual(resp.status, 204)
             with urlopen(f"http://127.0.0.1:{port}/stream.mjpg") as resp:

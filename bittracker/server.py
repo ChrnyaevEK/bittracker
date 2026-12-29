@@ -47,6 +47,13 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
     def engine(self):
         return self.server.engine  # type: ignore[attr-defined]
 
+    def setup(self) -> None:
+        super().setup()
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+
     def _send_bytes(self, status: int, content_type: str, data: bytes, extra_headers=None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -57,6 +64,7 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+        self.wfile.flush()
 
     def _send_json(self, status: int, payload: Any) -> None:
         raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -93,7 +101,10 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            self._send_json(HTTPStatus.OK, {"ok": True})
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "webrtc": bool(getattr(self.engine, "webrtc_available", False))},
+            )
             return
 
         if path == "/api/status":
@@ -183,6 +194,30 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/save-settings":
             ok, saved_path, cfg_dict = self.engine.save_settings()
             self._send_json(HTTPStatus.OK, {"ok": ok, "path": saved_path, "config": cfg_dict})
+            return
+
+        if path == "/api/webrtc/offer":
+            if not self.engine.live_config.snapshot().video_enabled:
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            if not getattr(self.engine, "webrtc_available", False):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "webrtc unavailable"})
+                return
+            try:
+                body = self._read_json_body()
+                sdp = str(body.get("sdp", ""))
+                sdp_type = str(body.get("type", "offer"))
+                if not sdp:
+                    raise ValueError("missing sdp")
+                answer = self.engine.handle_webrtc_offer(sdp, sdp_type)
+                if answer is None:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "webrtc unavailable"})
+                    return
+                self._send_json(HTTPStatus.OK, answer)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
         if path == "/api/config":
