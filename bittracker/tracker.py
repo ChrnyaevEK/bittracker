@@ -32,6 +32,7 @@ class FrameResult:
     process_ms: float
     trace_count: int
     new_segments: List[TrailSegment]
+    mask: object = None
 
 
 class MultiTargetTracker:
@@ -46,10 +47,14 @@ class MultiTargetTracker:
         self._trace: List[TracePoint] = []
         self._total_points_drawn: int = 0
 
-    def process(self, gray, timestamp: float, cfg: TrackerConfig) -> FrameResult:
+    def process(self, gray, timestamp: float, cfg: TrackerConfig, capture_mask: bool = False) -> FrameResult:
         """Detect all circles in `gray`, update multi-target tracks, and record persistent trails."""
         t0 = time.perf_counter()
-        candidates = self._detector.detect(gray, cfg)
+        if capture_mask:
+            candidates, mask = self._detector.detect(gray, cfg, capture_mask=True)
+        else:
+            candidates = self._detector.detect(gray, cfg)
+            mask = None
         fh, fw = gray.shape[:2]
 
         with self._lock:
@@ -78,6 +83,7 @@ class MultiTargetTracker:
             process_ms=process_ms,
             trace_count=trace_count,
             new_segments=events.new_segments,
+            mask=mask,
         )
 
     def render_frame(self, gray, color, result: FrameResult, cfg: TrackerConfig):

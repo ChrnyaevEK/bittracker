@@ -14,6 +14,7 @@ VALID_POLARITIES = ("bright", "dark", "auto")
 VALID_THRESH_MODES = ("adaptive", "fixed")
 VALID_AF_MODES = ("continuous", "auto", "manual")
 VALID_AF_RANGES = ("full", "macro", "normal")
+VALID_VIEW_MODES = ("raw", "processed")
 
 
 @dataclass
@@ -27,6 +28,7 @@ class TrackerConfig:
     height: int = 480
     fps: int = 30
     video_enabled: bool = True
+    view_mode: str = "raw"  # raw | processed
     stream_fps: int = 20
     jpeg_quality: int = 75
     flip_h: bool = False
@@ -105,6 +107,8 @@ class TrackerConfig:
             c.af_mode = "continuous"
         if c.af_range not in VALID_AF_RANGES:
             c.af_range = "full"
+        if c.view_mode not in VALID_VIEW_MODES:
+            c.view_mode = "raw"
         c.lens_position = max(0.0, min(15.0, float(c.lens_position)))
 
         block = max(5, min(151, int(c.adaptive_block_size)))
@@ -181,6 +185,7 @@ LIVE_CONFIG_KEYS = {
     "show_labels",
     "fps",
     "video_enabled",
+    "view_mode",
     "stream_fps",
     "jpeg_quality",
     "zoom",

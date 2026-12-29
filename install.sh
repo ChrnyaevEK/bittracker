@@ -34,11 +34,6 @@ fi
 # Make launch and stop scripts executable.
 chmod +x "$SCRIPT_DIR/start.sh" "$SCRIPT_DIR/stop.sh" "$SCRIPT_DIR/install.sh"
 
-# Create local config.env only if user doesn't have one yet.
-if [ ! -f "$SCRIPT_DIR/config.env" ] && [ -f "$SCRIPT_DIR/config.env.example" ]; then
-  echo "==> Note: copy config.env.example to config.env if you want persistent custom settings."
-fi
-
 echo "==> Verifying Python dependencies..."
 python3 - <<'PY'
 import sys

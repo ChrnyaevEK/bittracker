@@ -324,7 +324,14 @@ class TrackerEngine:
 
             self._frame_height, self._frame_width = gray.shape[:2]
 
-            result: FrameResult = tracker.process(gray, ts, cfg)
+            with self._frame_cond:
+                poll_active = (ts - self._last_frame_req_ts) < 2.0
+                clients = self._stream_clients + (1 if poll_active else 0)
+            encode_interval = 1.0 / float(max(1, cfg.stream_fps))
+            encode_due = cfg.video_enabled and clients > 0 and (ts - self._last_encode_ts) >= encode_interval
+            want_mask = encode_due and cfg.view_mode == "processed"
+
+            result: FrameResult = tracker.process(gray, ts, cfg, capture_mask=want_mask)
             frames += 1
 
             dt = ts - last_frame_ts
@@ -353,24 +360,20 @@ class TrackerEngine:
                 log.info("TRACK #%d ENDED    (trail kept on stream until reload/clear)", tid)
 
             # Demand-driven JPEG encoding (zero CPU overhead when video is disabled or no viewer is connected)
-            with self._frame_cond:
-                poll_active = (ts - self._last_frame_req_ts) < 2.0
-                clients = self._stream_clients + (1 if poll_active else 0)
-            if cfg.video_enabled and clients > 0:
-                encode_interval = 1.0 / float(max(1, cfg.stream_fps))
-                if (ts - self._last_encode_ts) >= encode_interval:
-                    canvas = tracker.render_frame(gray, color, result, cfg)
-                    ok, encoded = cv2.imencode(
-                        ".jpg",
-                        canvas,
-                        [int(cv2.IMWRITE_JPEG_QUALITY), int(cfg.jpeg_quality)],
-                    )
-                    if ok:
-                        self._last_encode_ts = ts
-                        with self._frame_cond:
-                            self._latest_jpeg = encoded.tobytes()
-                            self._jpeg_seq += 1
-                            self._frame_cond.notify_all()
+            if encode_due:
+                base_gray = result.mask if (cfg.view_mode == "processed" and result.mask is not None) else gray
+                canvas = tracker.render_frame(base_gray, None if base_gray is result.mask else color, result, cfg)
+                ok, encoded = cv2.imencode(
+                    ".jpg",
+                    canvas,
+                    [int(cv2.IMWRITE_JPEG_QUALITY), int(cfg.jpeg_quality)],
+                )
+                if ok:
+                    self._last_encode_ts = ts
+                    with self._frame_cond:
+                        self._latest_jpeg = encoded.tobytes()
+                        self._jpeg_seq += 1
+                        self._frame_cond.notify_all()
 
             target_mm = float(cfg.target_diameter_mm)
             mm_per_px, precision_mm, measured_d_px = compute_mm_metrics(

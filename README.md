@@ -18,7 +18,7 @@ Clean, single-responsibility modules inside `bittracker/`:
 - `tracker.py` — Thread-safe `MultiTargetTracker` composing detector, association manager, and persistent renderer
 - `engine.py` — Background capture/tracking loop, demand-driven JPEG encoding (zero encoding when no browser is viewing), and SSH console logging
 - `server.py` — Zero-dependency `ThreadingHTTPServer` serving the offline HTML UI, `/stream.mjpg`, SSE telemetry (`/api/events`), and JSON/CSV API
-- `__main__.py` — CLI entry point and graceful signal handling
+- `__main__.py` — Application entry point and graceful signal handling
 
 ## Quick Start (Raspberry Pi OS / Debian)
 
@@ -56,42 +56,9 @@ To stop it cleanly (from the same or another SSH session, or as a systemd servic
 
 Every confirmed target gets a stable `#ID` and color, and its drawn trail remains on the video stream even if the target leaves the frame—until you **reload the page** or click **Clear Tracks**.
 
-## Key CLI Flags & Tuning
+## Configuration
 
-Pass flags to `./start.sh` or copy `config.env.example` to `config.env`:
-
-| Flag | Default | Description |
-|---|---|---|
-| `--width` / `--height` | `640` / `480` | Base capture resolution |
-| `--fps` | `30` | Target camera capture FPS (`1..120`, live-tunable; automatically selects IMX708 `1536×864` 120 fps mode above 56 fps) |
-| `--no-video` | off | Disable MJPEG video/JPEG encoding and stream trace-only SSE at max camera rate |
-| `--stream-fps` | `20` | Max MJPEG browser preview FPS |
-| `--settings-file` | `settings.json` | JSON file used by **Save** to persist settings across restarts |
-| `--zoom` | `1.0` | Direct ISP `ScalerCrop` zoom (`1.0..8.0`) — shrinks output & CV/JPEG work to boost FPS |
-| `--pan-x` / `--pan-y` | `0.5` / `0.5` | Normalized crop center (`0.0..1.0`) when `--zoom > 1.0` |
-| `--polarity` | `bright` | `bright`, `dark`, or `auto` |
-| `--thresh-mode` | `adaptive` | `adaptive` (robust to uneven light) or `fixed` |
-| `--adaptive-c` | `18` | Sensitivity offset for adaptive threshold |
-| `--fixed-threshold` | `200` | Intensity threshold (`0..255`) for `fixed` mode |
-| `--detect-scale` | `1.0` | Downscale factor (`0.25..1.0`) for faster detection on slower Pis |
-| `--blur` | `3` | Gaussian blur kernel: `0` (off), `3`, or `5` (use `0` for 1–3 px targets) |
-| `--min-diameter` / `--max-diameter` | `4` / `80` | Accepted circle diameter range in pixels (down to `1`) |
-| `--target-diameter-mm` | `0` | Actual target diameter in mm to compute live `mm/px` scale and `±mm` precision (`0` disables) |
-| `--no-shape-filter` | off | Disable circularity/aspect/extent/solidity gates for tiny 1–3 px dots |
-| `--min-circularity` | `0.50` | Minimum `4π·area/perimeter²` score |
-| `--no-kalman` | off | Disable Kalman smoothing filter (raw sub-pixel coordinates) |
-| `--max-targets` | `16` | Maximum concurrent targets (`1..64`) |
-| `--min-confirm` | `2` | Consecutive detections required before confirming & drawing a track |
-| `--max-miss` | `6` | Frames to predict through brief occlusions before ending a track |
-| `--max-jump` | `150` | Max frame-to-frame distance (px) for track association |
-| `--af-mode` | `continuous` | Camera Module 3 autofocus: `continuous`, `auto`, or `manual` |
-| `--af-range` | `full` | Autofocus range: `full`, `macro` (close-up), or `normal` |
-| `--lens-position` | `0.0` | Manual focus in diopters (`1/m`, e.g. `10.0` ≈ 10 cm) when `--af-mode manual` |
-| `--trace-width` | `2` | Drawn trail thickness in pixels (`1..10`; `1` = sharp single-pixel line) |
-| `--trace-min-step` | `0.75` | Min movement (px) before recording a new trail point (`0` = every move) |
-| `--no-target-symbol` | off | Hide the target circle/crosshair and draw only a 1×1 px dot at the center |
-| `--no-labels` | off | Hide `#ID` and coordinate text on the video overlay |
-| `--log-interval` | `1.0` | Seconds between console summary lines (`0` disables) |
+All settings are configured live from the right-side panel in the web interface (zoom/crop, capture FPS, raw vs. postprocessed view, trace-only mode, detection thresholds, filters, target diameter calibration in mm, target symbol / 1 px center dot, trail width, and Camera Module 3 autofocus). Click **Save** in the panel to persist settings to `settings.json`, which is automatically loaded on the next start.
 
 ## Optional: Auto-Start on Boot (systemd)
 

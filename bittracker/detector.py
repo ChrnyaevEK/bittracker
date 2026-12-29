@@ -28,8 +28,12 @@ class CircleDetector:
         self._cv2 = cv2
         self._np = np
 
-    def detect(self, gray, cfg: TrackerConfig) -> List[Candidate]:
-        """Run detection on a grayscale frame and return deduplicated candidates in full-res coords."""
+    def detect(self, gray, cfg: TrackerConfig, capture_mask: bool = False):
+        """Run detection on a grayscale frame and return deduplicated candidates in full-res coords.
+
+        When `capture_mask=True`, returns `(candidates, mask)` where `mask` is the exact uint8
+        postprocessed binary image (scaled back to full frame with nearest-neighbor if needed).
+        """
         cv2 = self._cv2
         fh, fw = gray.shape[:2]
 
@@ -54,15 +58,31 @@ class CircleDetector:
 
         polarities = ("bright", "dark") if cfg.polarity == "auto" else (cfg.polarity,)
         all_candidates: List[Candidate] = []
+        combined_mask = None
         for pol in polarities:
-            all_candidates.extend(
-                self._detect_polarity(blurred, pol, cfg, inv_scale_x, inv_scale_y, size_scale)
+            cands, pol_mask = self._detect_polarity(
+                blurred,
+                pol,
+                cfg,
+                inv_scale_x,
+                inv_scale_y,
+                size_scale,
+                capture_mask=capture_mask,
             )
+            all_candidates.extend(cands)
+            if capture_mask and pol_mask is not None:
+                if combined_mask is None:
+                    combined_mask = pol_mask
+                else:
+                    combined_mask = cv2.bitwise_or(combined_mask, pol_mask)
 
-        if not all_candidates:
-            return []
+        if capture_mask and combined_mask is not None and (combined_mask.shape[0] != fh or combined_mask.shape[1] != fw):
+            combined_mask = cv2.resize(combined_mask, (fw, fh), interpolation=cv2.INTER_NEAREST)
 
-        return deduplicate_candidates(all_candidates)
+        deduped = deduplicate_candidates(all_candidates) if all_candidates else []
+        if capture_mask:
+            return deduped, combined_mask
+        return deduped
 
     def _detect_polarity(
         self,
@@ -72,13 +92,14 @@ class CircleDetector:
         inv_scale_x: float,
         inv_scale_y: float,
         size_scale: float,
-    ) -> List[Candidate]:
+        capture_mask: bool = False,
+    ):
         cv2 = self._cv2
         np = self._np
 
         ph, pw = blurred.shape[:2]
         if ph < 8 or pw < 8:
-            return []
+            return ([], None)
 
         if cfg.thresh_mode == "fixed":
             t_type = cv2.THRESH_BINARY if polarity == "bright" else cv2.THRESH_BINARY_INV
@@ -115,7 +136,7 @@ class CircleDetector:
         res = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         contours = res[0] if len(res) == 2 else res[1]
         if not contours:
-            return []
+            return ([], mask if capture_mask else None)
 
         min_d = max(1.0, cfg.min_diameter * size_scale)
         max_d = max(min_d + 1.0, cfg.max_diameter * size_scale)
@@ -217,4 +238,4 @@ class CircleDetector:
             cand.score = score_candidate(cand)
             candidates.append(cand)
 
-        return candidates
+        return (candidates, mask if capture_mask else None)

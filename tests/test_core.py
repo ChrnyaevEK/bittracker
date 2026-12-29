@@ -72,6 +72,7 @@ class TestConfig(unittest.TestCase):
             zoom=99.0,
             pan_x=-2.0,
             pan_y=3.0,
+            view_mode="invalid",
         ).clamped()
         self.assertEqual(cfg.port, 65535)
         self.assertEqual(cfg.adaptive_block_size % 2, 1)
@@ -83,6 +84,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.polarity, "bright")
         self.assertEqual(cfg.af_mode, "continuous")
         self.assertEqual(cfg.af_range, "full")
+        self.assertEqual(cfg.view_mode, "raw")
         self.assertEqual(cfg.lens_position, 15.0)
         self.assertEqual(cfg.trace_width, 10)
         self.assertEqual(cfg.zoom, 8.0)
@@ -136,6 +138,7 @@ class TestConfig(unittest.TestCase):
                 "pan_x": 0.25,
                 "pan_y": 0.75,
                 "video_enabled": False,
+                "view_mode": "processed",
                 "show_target_symbol": False,
                 "fps": 120,
             }
@@ -150,6 +153,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(updated.pan_x, 0.25)
         self.assertEqual(updated.pan_y, 0.75)
         self.assertFalse(updated.video_enabled)
+        self.assertEqual(updated.view_mode, "processed")
         self.assertFalse(updated.show_target_symbol)
         self.assertEqual(updated.fps, 120)
         self.assertEqual(updated.port, 8080)
@@ -176,6 +180,7 @@ class TestConfig(unittest.TestCase):
                 zoom=3.5,
                 polarity="dark",
                 video_enabled=False,
+                view_mode="processed",
                 show_target_symbol=False,
                 trace_width=1,
                 target_diameter_mm=12.5,
@@ -186,6 +191,7 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(loaded["zoom"], 3.5)
             self.assertEqual(loaded["polarity"], "dark")
             self.assertFalse(loaded["video_enabled"])
+            self.assertEqual(loaded["view_mode"], "processed")
             self.assertFalse(loaded["show_target_symbol"])
             self.assertEqual(loaded["trace_width"], 1)
             self.assertEqual(loaded["target_diameter_mm"], 12.5)
@@ -435,6 +441,8 @@ class TestHTTPServer(unittest.TestCase):
                 self.assertIn("/frame.jpg", html)
                 self.assertNotIn('src="/stream.mjpg"', html)
                 self.assertIn("c-show-target-symbol", html)
+                self.assertIn("c-view-mode", html)
+                self.assertIn("image-rendering: pixelated", html)
                 self.assertIn("c-zoom", html)
                 self.assertNotIn("targets-list", html)
                 self.assertNotIn("https://", html)

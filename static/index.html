@@ -8,8 +8,8 @@
     html, body { margin: 0; padding: 0; height: 100%; font-family: monospace; font-size: 13px; }
     .layout { display: flex; height: 100vh; width: 100vw; }
     .video { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; position: relative; background: #000; }
-    #stream { width: 100%; height: 100%; object-fit: contain; display: block; }
-    #trace-canvas { width: 100%; height: 100%; object-fit: contain; display: none; background: #000; }
+    #stream { width: 100%; height: 100%; object-fit: contain; display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+    #trace-canvas { width: 100%; height: 100%; object-fit: contain; display: none; background: #000; image-rendering: pixelated; image-rendering: crisp-edges; }
     #stream-fallback { display: none; position: absolute; color: #fff; background: #000; padding: 6px 10px; }
     #stream-fallback.visible { display: block; }
     .panel { width: 280px; flex-shrink: 0; overflow-y: auto; border-left: 1px solid #999; padding: 8px; box-sizing: border-box; }
@@ -173,6 +173,13 @@
         <legend>Stream</legend>
         <div><label><input id="c-video-enabled" type="checkbox" checked /> Video stream</label></div>
         <div class="row">
+          <label for="c-view-mode">View</label>
+          <select id="c-view-mode">
+            <option value="raw">Raw</option>
+            <option value="processed">Postprocessed</option>
+          </select>
+        </div>
+        <div class="row">
           <label for="c-fps">Capture FPS</label>
           <input id="c-fps" type="number" min="1" max="120" step="1" />
         </div>
@@ -229,10 +236,12 @@
       const streamImg = el("stream");
       const traceCanvas = el("trace-canvas");
       const traceCtx = traceCanvas.getContext("2d");
+      traceCtx.imageSmoothingEnabled = false;
       const trailCanvas = document.createElement("canvas");
       trailCanvas.width = traceCanvas.width;
       trailCanvas.height = traceCanvas.height;
       const trailCtx = trailCanvas.getContext("2d");
+      trailCtx.imageSmoothingEnabled = false;
 
       const streamFallback = el("stream-fallback");
       const stateText = el("state-text");
@@ -292,6 +301,7 @@
         show_labels: el("c-show-labels"),
         fps: el("c-fps"),
         video_enabled: el("c-video-enabled"),
+        view_mode: el("c-view-mode"),
         stream_fps: el("c-stream-fps"),
         jpeg_quality: el("c-jpeg-quality"),
         af_mode: el("c-af-mode"),
@@ -314,6 +324,8 @@
       const valLens = el("v-lens");
 
       function clearTraceCanvas() {
+        trailCtx.imageSmoothingEnabled = false;
+        traceCtx.imageSmoothingEnabled = false;
         trailCtx.fillStyle = "#000";
         trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
         traceCtx.fillStyle = "#000";
@@ -512,11 +524,28 @@
           trailCtx.lineWidth = width;
           trailCtx.lineCap = width === 1 ? "butt" : "round";
           for (const seg of s.seg) {
-            trailCtx.strokeStyle = seg[1];
-            trailCtx.beginPath();
-            trailCtx.moveTo(seg[2], seg[3]);
-            trailCtx.lineTo(seg[4], seg[5]);
-            trailCtx.stroke();
+            if (width === 1) {
+              const x0 = Math.round(seg[2]);
+              const y0 = Math.round(seg[3]);
+              const x1 = Math.round(seg[4]);
+              const y1 = Math.round(seg[5]);
+              trailCtx.fillStyle = seg[1];
+              if (x0 === x1 && y0 === y1) {
+                trailCtx.fillRect(x0, y0, 1, 1);
+              } else {
+                trailCtx.strokeStyle = seg[1];
+                trailCtx.beginPath();
+                trailCtx.moveTo(x0 + 0.5, y0 + 0.5);
+                trailCtx.lineTo(x1 + 0.5, y1 + 0.5);
+                trailCtx.stroke();
+              }
+            } else {
+              trailCtx.strokeStyle = seg[1];
+              trailCtx.beginPath();
+              trailCtx.moveTo(seg[2], seg[3]);
+              trailCtx.lineTo(seg[4], seg[5]);
+              trailCtx.stroke();
+            }
           }
         }
 
@@ -623,6 +652,7 @@
         inputs.show_labels.checked = Boolean(cfg.show_labels);
         inputs.fps.value = cfg.fps ?? 30;
         inputs.video_enabled.checked = cfg.video_enabled !== false;
+        inputs.view_mode.value = cfg.view_mode === "processed" ? "processed" : "raw";
         applyVideoMode(inputs.video_enabled.checked);
         inputs.stream_fps.value = cfg.stream_fps ?? 20;
         inputs.jpeg_quality.value = cfg.jpeg_quality ?? 75;
@@ -721,6 +751,7 @@
         applyVideoMode(inputs.video_enabled.checked);
         patchConfig({ video_enabled: inputs.video_enabled.checked });
       });
+      inputs.view_mode.addEventListener("change", () => patchConfig({ view_mode: inputs.view_mode.value }));
       inputs.stream_fps.addEventListener("change", () => patchConfig({ stream_fps: Number(inputs.stream_fps.value) }));
       inputs.jpeg_quality.addEventListener("input", () => { valJpeg.textContent = inputs.jpeg_quality.value; });
       inputs.jpeg_quality.addEventListener("change", () => patchConfig({ jpeg_quality: Number(inputs.jpeg_quality.value) }));
