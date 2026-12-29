@@ -1,0 +1,26 @@
+# Optional systemd service template for running bittracker automatically on boot.
+# Adjust User and WorkingDirectory/ExecStart to match your Raspberry Pi path.
+#
+# Install:
+#   sudo cp systemd/bittracker.service.example /etc/systemd/system/bittracker.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now bittracker
+# Logs:
+#   journalctl -u bittracker -f
+
+[Unit]
+Description=bittracker circular target tracker
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/bittracker
+ExecStart=/home/pi/bittracker/start.sh
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

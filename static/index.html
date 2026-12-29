@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>bittracker</title>
+  <style>
+    :root {
+      --bg: #0c0f12;
+      --panel: #14191f;
+      --panel-2: #1b222a;
+      --border: #26303b;
+      --text: #e6edf3;
+      --muted: #8b98a8;
+      --green: #4ade80;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --cyan: #22d3ee;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.4;
+    }
+
+    .app {
+      display: grid;
+      grid-template-rows: auto auto minmax(0, 1fr) auto;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-name { font-size: 15px; }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--panel-2);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+
+    .state-TRACKING .dot { background: var(--green); }
+    .state-TRACKING { color: var(--green); border-color: rgba(74, 222, 128, 0.35); }
+    .state-PREDICTING .dot { background: var(--amber); }
+    .state-PREDICTING { color: var(--amber); border-color: rgba(251, 191, 36, 0.35); }
+    .state-SEARCHING .dot, .state-OFFLINE .dot { background: var(--red); }
+    .state-SEARCHING, .state-OFFLINE { color: var(--red); border-color: rgba(248, 113, 113, 0.35); }
+
+    .metrics {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-family: var(--mono);
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+
+    .metric {
+      display: flex;
+      align-items: baseline;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    .metric-label {
+      color: var(--muted);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .metric-val { color: var(--text); font-weight: 600; }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    button, a.btn {
+      appearance: none;
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 5px 10px;
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-decoration: none;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+
+    button:hover, a.btn:hover { background: #232c36; border-color: #364556; }
+    button:active { transform: translateY(1px); }
+    button.primary { border-color: rgba(34, 211, 238, 0.45); color: var(--cyan); }
+
+    .targets-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      background: #10151a;
+      border-bottom: 1px solid var(--border);
+      min-height: 30px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .targets-empty {
+      color: var(--muted);
+    }
+
+    .target-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--panel);
+      white-space: nowrap;
+    }
+
+    .target-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    main {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #06080a;
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    #stream {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      user-select: none;
+    }
+
+    .stream-fallback {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 13px;
+      background: rgba(6, 8, 10, 0.85);
+    }
+
+    .stream-fallback.visible { display: flex; }
+
+    .controls {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 8px 14px;
+    }
+
+    .controls.hidden { display: none; }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .field {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+
+    .field label { color: var(--muted); font-size: 11px; }
+
+    .field select,
+    .field input[type="number"] {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 3px 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .field input[type="number"] { width: 54px; }
+    .field input[type="range"] { width: 84px; accent-color: var(--cyan); }
+
+    .field .val {
+      font-family: var(--mono);
+      font-size: 11px;
+      min-width: 28px;
+      color: var(--text);
+    }
+
+    .check {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .check input { accent-color: var(--cyan); margin: 0; }
+
+    .divider {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+    }
+
+    @media (max-width: 900px) {
+      .app { height: auto; min-height: 100vh; overflow: auto; }
+      main { height: 65vh; }
+      .divider { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <span class="brand-name">bittracker</span>
+        <span id="state-badge" class="status-badge state-OFFLINE">
+          <span class="dot"></span>
+          <span id="state-text">CONNECTING</span>
+        </span>
+      </div>
+
+      <div class="metrics">
+        <div class="metric"><span class="metric-label">Active</span><span id="m-active" class="metric-val">0</span></div>
+        <div class="metric"><span class="metric-label">Seen</span><span id="m-total" class="metric-val">0</span></div>
+        <div class="metric"><span class="metric-label">FPS</span><span id="m-fps" class="metric-val">--</span></div>
+        <div class="metric"><span class="metric-label">CV</span><span id="m-cv" class="metric-val">-- ms</span></div>
+        <div class="metric"><span class="metric-label">Pts</span><span id="m-trace" class="metric-val">0</span></div>
+        <div class="metric"><span class="metric-label">Cam</span><span id="m-cam" class="metric-val">--</span></div>
+      </div>
+
+      <div class="actions">
+        <button id="btn-clear" type="button">Clear Tracks</button>
+        <a class="btn" href="/api/trace.csv" download="bittracker-trace.csv">CSV</a>
+        <button id="btn-settings" type="button" class="primary">Tune</button>
+      </div>
+    </header>
+
+    <div id="targets-bar" class="targets-bar">
+      <span class="targets-empty">No active targets — trails stay on screen until page reload or Clear Tracks.</span>
+    </div>
+
+    <main>
+      <img id="stream" src="/stream.mjpg" alt="Live camera stream with persistent multi-target tracks" />
+      <div id="stream-fallback" class="stream-fallback">Stream disconnected — retrying...</div>
+    </main>
+
+    <section id="controls" class="controls">
+      <div class="controls-row">
+        <div class="field">
+          <label for="c-polarity">Target</label>
+          <select id="c-polarity">
+            <option value="bright">Bright</option>
+            <option value="dark">Dark</option>
+            <option value="auto">Auto</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="c-thresh-mode">Thresh</label>
+          <select id="c-thresh-mode">
+            <option value="adaptive">Adaptive</option>
+            <option value="fixed">Fixed</option>
+          </select>
+        </div>
+
+        <div id="wrap-adaptive" class="field">
+          <label for="c-adaptive-c">Sens</label>
+          <input id="c-adaptive-c" type="range" min="4" max="60" step="1" />
+          <span id="v-adaptive-c" class="val">18</span>
+        </div>
+
+        <div id="wrap-fixed" class="field" style="display:none;">
+          <label for="c-fixed-thresh">Level</label>
+          <input id="c-fixed-thresh" type="range" min="10" max="250" step="1" />
+          <span id="v-fixed-thresh" class="val">200</span>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="field">
+          <label for="c-min-d">Min Ø</label>
+          <input id="c-min-d" type="number" min="2" max="200" step="1" />
+        </div>
+
+        <div class="field">
+          <label for="c-max-d">Max Ø</label>
+          <input id="c-max-d" type="number" min="4" max="400" step="1" />
+        </div>
+
+        <div class="field">
+          <label for="c-circ">Circ</label>
+          <input id="c-circ" type="range" min="0.2" max="0.95" step="0.05" />
+          <span id="v-circ" class="val">0.50</span>
+        </div>
+
+        <div class="field">
+          <label for="c-max-targets">Max #</label>
+          <input id="c-max-targets" type="number" min="1" max="64" step="1" />
+        </div>
+
+        <div class="field">
+          <label for="c-scale">Scale</label>
+          <select id="c-scale">
+            <option value="1">1.0×</option>
+            <option value="0.75">0.75×</option>
+            <option value="0.5">0.5×</option>
+          </select>
+        </div>
+
+        <div class="divider"></div>
+
+        <label class="check"><input id="c-show-trace" type="checkbox" /> Trails</label>
+        <label class="check"><input id="c-show-labels" type="checkbox" /> Labels</label>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const el = (id) => document.getElementById(id);
+
+      const streamImg = el("stream");
+      const streamFallback = el("stream-fallback");
+      const controlsPanel = el("controls");
+      const stateBadge = el("state-badge");
+      const stateText = el("state-text");
+      const targetsBar = el("targets-bar");
+
+      const metrics = {
+        active: el("m-active"),
+        total: el("m-total"),
+        fps: el("m-fps"),
+        cv: el("m-cv"),
+        trace: el("m-trace"),
+        cam: el("m-cam"),
+      };
+
+      const inputs = {
+        polarity: el("c-polarity"),
+        thresh_mode: el("c-thresh-mode"),
+        adaptive_c: el("c-adaptive-c"),
+        fixed_threshold: el("c-fixed-thresh"),
+        min_diameter: el("c-min-d"),
+        max_diameter: el("c-max-d"),
+        min_circularity: el("c-circ"),
+        max_targets: el("c-max-targets"),
+        detect_scale: el("c-scale"),
+        show_trace: el("c-show-trace"),
+        show_labels: el("c-show-labels"),
+      };
+
+      const wrapAdaptive = el("wrap-adaptive");
+      const wrapFixed = el("wrap-fixed");
+      const valAdaptive = el("v-adaptive-c");
+      const valFixed = el("v-fixed-thresh");
+      const valCirc = el("v-circ");
+
+      let retryTimer = null;
+
+      function scheduleStreamRetry() {
+        if (retryTimer) return;
+        streamFallback.classList.add("visible");
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          // Reconnect without reset=1 so existing persistent trails stay drawn.
+          streamImg.src = "/stream.mjpg?t=" + Date.now();
+        }, 1200);
+      }
+
+      streamImg.addEventListener("load", () => {
+        streamFallback.classList.remove("visible");
+      });
+
+      streamImg.addEventListener("error", scheduleStreamRetry);
+
+      function renderTargets(targets) {
+        targetsBar.textContent = "";
+        if (!Array.isArray(targets) || targets.length === 0) {
+          const span = document.createElement("span");
+          span.className = "targets-empty";
+          span.textContent = "No active targets — drawn trails stay on stream until page reload or Clear Tracks.";
+          targetsBar.appendChild(span);
+          return;
+        }
+        for (const t of targets) {
+          const chip = document.createElement("span");
+          chip.className = "target-chip";
+          const sw = document.createElement("span");
+          sw.className = "target-swatch";
+          sw.style.background = t.color || "#4ade80";
+          const txt = document.createElement("span");
+          txt.textContent = "#" + t.id + " (" + t.x.toFixed(1) + "," + t.y.toFixed(1) + ") Ø" + t.diameter.toFixed(1) + "px";
+          chip.appendChild(sw);
+          chip.appendChild(txt);
+          targetsBar.appendChild(chip);
+        }
+      }
+
+      function renderStatus(s) {
+        if (!s || !s.state) return;
+        stateBadge.className = "status-badge state-" + s.state;
+        stateText.textContent = s.state;
+
+        metrics.active.textContent = String(s.active_count ?? 0);
+        metrics.total.textContent = String(s.total_tracks ?? 0);
+        metrics.fps.textContent = (s.fps !== undefined) ? s.fps.toFixed(1) : "--";
+        metrics.cv.textContent = (s.process_ms !== undefined) ? s.process_ms.toFixed(2) + " ms" : "-- ms";
+        metrics.trace.textContent = String(s.trace_count ?? 0);
+        metrics.cam.textContent = s.frame_width ? (s.frame_width + "x" + s.frame_height) : "--";
+        renderTargets(s.targets);
+      }
+
+      function syncThreshVisibility() {
+        const isFixed = inputs.thresh_mode.value === "fixed";
+        wrapAdaptive.style.display = isFixed ? "none" : "flex";
+        wrapFixed.style.display = isFixed ? "flex" : "none";
+      }
+
+      function applyConfigToUI(cfg) {
+        if (!cfg) return;
+        inputs.polarity.value = cfg.polarity;
+        inputs.thresh_mode.value = cfg.thresh_mode;
+        inputs.adaptive_c.value = cfg.adaptive_c;
+        valAdaptive.textContent = String(cfg.adaptive_c);
+        inputs.fixed_threshold.value = cfg.fixed_threshold;
+        valFixed.textContent = String(cfg.fixed_threshold);
+        inputs.min_diameter.value = cfg.min_diameter;
+        inputs.max_diameter.value = cfg.max_diameter;
+        inputs.min_circularity.value = cfg.min_circularity;
+        valCirc.textContent = Number(cfg.min_circularity).toFixed(2);
+        inputs.max_targets.value = cfg.max_targets;
+        inputs.detect_scale.value = String(cfg.detect_scale);
+        inputs.show_trace.checked = Boolean(cfg.show_trace);
+        inputs.show_labels.checked = Boolean(cfg.show_labels);
+        syncThreshVisibility();
+      }
+
+      async function postJSON(url, body) {
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: body ? JSON.stringify(body) : "{}",
+          });
+          if (!res.ok) return null;
+          return await res.json();
+        } catch {
+          return null;
+        }
+      }
+
+      async function patchConfig(patch) {
+        const updated = await postJSON("/api/config", patch);
+        if (updated) applyConfigToUI(updated);
+      }
+
+      async function loadConfig() {
+        try {
+          const res = await fetch("/api/config", { cache: "no-store" });
+          if (res.ok) applyConfigToUI(await res.json());
+        } catch {
+          // ignore transient offline error
+        }
+      }
+
+      el("btn-clear").addEventListener("click", () => postJSON("/api/clear-trace", { reset_tracks: true }));
+      el("btn-settings").addEventListener("click", () => controlsPanel.classList.toggle("hidden"));
+
+      inputs.polarity.addEventListener("change", () => patchConfig({ polarity: inputs.polarity.value }));
+      inputs.thresh_mode.addEventListener("change", () => {
+        syncThreshVisibility();
+        patchConfig({ thresh_mode: inputs.thresh_mode.value });
+      });
+
+      inputs.adaptive_c.addEventListener("input", () => { valAdaptive.textContent = inputs.adaptive_c.value; });
+      inputs.adaptive_c.addEventListener("change", () => patchConfig({ adaptive_c: Number(inputs.adaptive_c.value) }));
+
+      inputs.fixed_threshold.addEventListener("input", () => { valFixed.textContent = inputs.fixed_threshold.value; });
+      inputs.fixed_threshold.addEventListener("change", () => patchConfig({ fixed_threshold: Number(inputs.fixed_threshold.value) }));
+
+      inputs.min_diameter.addEventListener("change", () => patchConfig({ min_diameter: Number(inputs.min_diameter.value) }));
+      inputs.max_diameter.addEventListener("change", () => patchConfig({ max_diameter: Number(inputs.max_diameter.value) }));
+
+      inputs.min_circularity.addEventListener("input", () => { valCirc.textContent = Number(inputs.min_circularity.value).toFixed(2); });
+      inputs.min_circularity.addEventListener("change", () => patchConfig({ min_circularity: Number(inputs.min_circularity.value) }));
+
+      inputs.max_targets.addEventListener("change", () => patchConfig({ max_targets: Number(inputs.max_targets.value) }));
+      inputs.detect_scale.addEventListener("change", () => patchConfig({ detect_scale: Number(inputs.detect_scale.value) }));
+      inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
+      inputs.show_labels.addEventListener("change", () => patchConfig({ show_labels: inputs.show_labels.checked }));
+
+      function startPolling() {
+        setInterval(async () => {
+          try {
+            const res = await fetch("/api/status", { cache: "no-store" });
+            if (res.ok) renderStatus(await res.json());
+          } catch {
+            stateBadge.className = "status-badge state-OFFLINE";
+            stateText.textContent = "OFFLINE";
+          }
+        }, 250);
+      }
+
+      if (typeof EventSource !== "undefined") {
+        const es = new EventSource("/api/events");
+        es.onmessage = (ev) => {
+          try {
+            renderStatus(JSON.parse(ev.data));
+          } catch {
+            // ignore malformed packet
+          }
+        };
+        es.onerror = () => {
+          stateBadge.className = "status-badge state-OFFLINE";
+          stateText.textContent = "RECONNECTING";
+        };
+      } else {
+        startPolling();
+      }
+
+      loadConfig();
+    })();
+  </script>
+</body>
+</html>

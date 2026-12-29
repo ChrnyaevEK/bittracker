@@ -1,0 +1,183 @@
+"""Runtime configuration and thread-safe parameter container."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import threading
+from typing import Any
+
+
+VALID_POLARITIES = ("bright", "dark", "auto")
+VALID_THRESH_MODES = ("adaptive", "fixed")
+VALID_SOURCES = ("auto", "picamera", "v4l2", "video", "synthetic")
+
+
+@dataclass
+class TrackerConfig:
+    # Server
+    host: str = "0.0.0.0"
+    port: int = 8080
+
+    # Camera
+    source: str = "auto"
+    device: str = "0"
+    width: int = 640
+    height: int = 480
+    fps: int = 30
+    stream_fps: int = 20
+    jpeg_quality: int = 75
+    flip_h: bool = False
+    flip_v: bool = False
+
+    # Detection (tuned for ~10x10px circular targets whose size may vary)
+    polarity: str = "bright"  # bright | dark | auto
+    thresh_mode: str = "adaptive"  # adaptive | fixed
+    adaptive_block_size: int = 31  # odd integer, ~3x target diameter
+    adaptive_c: int = 18  # contrast offset for adaptive threshold
+    fixed_threshold: int = 200  # 0..255 for fixed threshold mode
+    blur_ksize: int = 3  # 0 (off), 3, or 5
+    detect_scale: float = 1.0  # 0.5..1.0 downscale factor for faster full-frame detection
+
+    # Shape & size gates (diameter in full-resolution pixels)
+    min_diameter: float = 4.0
+    max_diameter: float = 80.0
+    min_circularity: float = 0.50
+    min_aspect_ratio: float = 0.55
+    min_extent: float = 0.42
+    min_solidity: float = 0.72
+    min_contrast: float = 12.0
+
+    # Multi-target tracking
+    max_targets: int = 16
+    min_confirm_frames: int = 2  # consecutive hits before confirming a new target & drawing trail
+    max_miss_frames: int = 6  # predict briefly through occlusions before closing an active track
+    max_jump_px: float = 65.0  # association distance gate around predicted position
+    process_noise: float = 140.0  # Kalman acceleration variance
+    measurement_noise: float = 1.5  # Kalman measurement variance (px^2)
+
+    # Persistent trail & overlays
+    trace_min_step_px: float = 0.75  # minimum movement before recording a new CSV point
+    max_trace_points: int = 200000  # generous cap for CSV/JSON export history
+    show_overlay: bool = True
+    show_trace: bool = True
+    show_labels: bool = True
+
+    # Console logging
+    log_interval: float = 1.0  # seconds between periodic tracking summaries (0 = disable)
+    log_level: str = "INFO"
+
+    def clamped(self) -> "TrackerConfig":
+        """Return a normalized copy with safe bounds."""
+        c = TrackerConfig(**asdict(self))
+        c.port = max(1, min(65535, int(c.port)))
+        c.width = max(160, min(1920, int(c.width)))
+        c.height = max(120, min(1080, int(c.height)))
+        c.fps = max(1, min(120, int(c.fps)))
+        c.stream_fps = max(1, min(60, int(c.stream_fps)))
+        c.jpeg_quality = max(25, min(95, int(c.jpeg_quality)))
+
+        if c.source not in VALID_SOURCES:
+            c.source = "auto"
+        if c.polarity not in VALID_POLARITIES:
+            c.polarity = "bright"
+        if c.thresh_mode not in VALID_THRESH_MODES:
+            c.thresh_mode = "adaptive"
+
+        block = max(5, min(151, int(c.adaptive_block_size)))
+        c.adaptive_block_size = block if block % 2 == 1 else block + 1
+        c.adaptive_c = max(1, min(100, int(c.adaptive_c)))
+        c.fixed_threshold = max(0, min(255, int(c.fixed_threshold)))
+        c.detect_scale = max(0.25, min(1.0, float(c.detect_scale)))
+
+        blur = int(c.blur_ksize)
+        if blur <= 1:
+            c.blur_ksize = 0
+        elif blur <= 3:
+            c.blur_ksize = 3
+        else:
+            c.blur_ksize = 5
+
+        c.min_diameter = max(2.0, min(400.0, float(c.min_diameter)))
+        c.max_diameter = max(c.min_diameter + 2.0, min(600.0, float(c.max_diameter)))
+        c.min_circularity = max(0.1, min(0.98, float(c.min_circularity)))
+        c.min_aspect_ratio = max(0.2, min(1.0, float(c.min_aspect_ratio)))
+        c.min_extent = max(0.1, min(0.95, float(c.min_extent)))
+        c.min_solidity = max(0.2, min(1.0, float(c.min_solidity)))
+        c.min_contrast = max(0.0, min(200.0, float(c.min_contrast)))
+
+        c.max_targets = max(1, min(64, int(c.max_targets)))
+        c.min_confirm_frames = max(1, min(15, int(c.min_confirm_frames)))
+        c.max_miss_frames = max(1, min(60, int(c.max_miss_frames)))
+        c.max_jump_px = max(10.0, min(1000.0, float(c.max_jump_px)))
+        c.process_noise = max(1.0, min(5000.0, float(c.process_noise)))
+        c.measurement_noise = max(0.05, min(100.0, float(c.measurement_noise)))
+
+        c.trace_min_step_px = max(0.0, min(20.0, float(c.trace_min_step_px)))
+        c.max_trace_points = max(100, min(1_000_000, int(c.max_trace_points)))
+        c.log_interval = max(0.0, min(60.0, float(c.log_interval)))
+        return c
+
+    def to_public_dict(self) -> dict[str, Any]:
+        """Serialize runtime-tunable settings for the web UI."""
+        return asdict(self)
+
+
+# Keys allowed to be modified live via POST /api/config
+LIVE_CONFIG_KEYS = {
+    "polarity",
+    "thresh_mode",
+    "adaptive_block_size",
+    "adaptive_c",
+    "fixed_threshold",
+    "blur_ksize",
+    "detect_scale",
+    "min_diameter",
+    "max_diameter",
+    "min_circularity",
+    "min_aspect_ratio",
+    "min_extent",
+    "min_solidity",
+    "min_contrast",
+    "max_targets",
+    "min_confirm_frames",
+    "max_miss_frames",
+    "max_jump_px",
+    "process_noise",
+    "measurement_noise",
+    "trace_min_step_px",
+    "show_overlay",
+    "show_trace",
+    "show_labels",
+    "stream_fps",
+    "jpeg_quality",
+}
+
+
+class LiveConfig:
+    """Thread-safe wrapper around TrackerConfig supporting live tuning."""
+
+    def __init__(self, initial: TrackerConfig) -> None:
+        self._lock = threading.Lock()
+        self._cfg = initial.clamped()
+
+    def snapshot(self) -> TrackerConfig:
+        with self._lock:
+            return TrackerConfig(**asdict(self._cfg))
+
+    def update(self, patch: dict[str, Any]) -> TrackerConfig:
+        with self._lock:
+            data = asdict(self._cfg)
+            for key, value in patch.items():
+                if key not in LIVE_CONFIG_KEYS:
+                    continue
+                current = data[key]
+                if isinstance(current, bool):
+                    data[key] = bool(value)
+                elif isinstance(current, int):
+                    data[key] = int(round(float(value)))
+                elif isinstance(current, float):
+                    data[key] = float(value)
+                elif isinstance(current, str):
+                    data[key] = str(value).strip().lower()
+            self._cfg = TrackerConfig(**data).clamped()
+            return TrackerConfig(**asdict(self._cfg))

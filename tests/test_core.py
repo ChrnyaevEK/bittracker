@@ -1,0 +1,277 @@
+"""Pure-Python unit tests (no OpenCV required) for bittracker core logic."""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+import unittest
+from urllib.request import Request, urlopen
+
+from bittracker.association import TrackManager
+from bittracker.config import LiveConfig, TrackerConfig
+from bittracker.kalman import Kalman2D
+from bittracker.scoring import (
+    Candidate,
+    area_bounds,
+    compute_aspect_ratio,
+    compute_circularity,
+    compute_extent,
+    compute_solidity,
+    deduplicate_candidates,
+    equivalent_diameter,
+    select_best_candidate,
+)
+from bittracker.server import create_server
+
+
+def _cand(cx: float, cy: float, d: float = 10.0, score: float = 0.85, polarity: str = "bright") -> Candidate:
+    return Candidate(
+        cx=cx,
+        cy=cy,
+        diameter=d,
+        width=int(round(d)),
+        height=int(round(d)),
+        area=math.pi * (d * 0.5) ** 2,
+        circularity=0.88,
+        aspect_ratio=0.98,
+        extent=0.78,
+        solidity=0.97,
+        contrast=60.0,
+        polarity=polarity,
+        score=score,
+    )
+
+
+class TestConfig(unittest.TestCase):
+    def test_clamps_bounds_and_odd_block_size(self) -> None:
+        cfg = TrackerConfig(
+            port=99999,
+            adaptive_block_size=30,
+            min_diameter=1.0,
+            max_diameter=1.5,
+            blur_ksize=4,
+            detect_scale=0.1,
+            max_targets=500,
+            polarity="invalid",
+        ).clamped()
+        self.assertEqual(cfg.port, 65535)
+        self.assertEqual(cfg.adaptive_block_size % 2, 1)
+        self.assertGreater(cfg.max_diameter, cfg.min_diameter)
+        self.assertEqual(cfg.blur_ksize, 5)
+        self.assertEqual(cfg.detect_scale, 0.25)
+        self.assertEqual(cfg.max_targets, 64)
+        self.assertEqual(cfg.polarity, "bright")
+
+    def test_live_config_update_ignores_unknown_keys(self) -> None:
+        live = LiveConfig(TrackerConfig())
+        updated = live.update({"polarity": "dark", "port": 1234, "max_targets": 8, "detect_scale": 0.5})
+        self.assertEqual(updated.polarity, "dark")
+        self.assertEqual(updated.max_targets, 8)
+        self.assertEqual(updated.detect_scale, 0.5)
+        self.assertEqual(updated.port, 8080)
+
+
+class TestKalman(unittest.TestCase):
+    def test_tracks_constant_velocity_motion(self) -> None:
+        kf = Kalman2D(process_noise=50.0, measurement_noise=0.5)
+        dt = 1.0 / 30.0
+        for i in range(40):
+            true_x = 100.0 + 90.0 * (i * dt)
+            true_y = 200.0 - 45.0 * (i * dt)
+            if kf.initialized:
+                kf.predict(dt)
+            fx, fy = kf.update(true_x, true_y)
+
+        px, py = kf.predict(dt)
+        expected_x = 100.0 + 90.0 * (40 * dt)
+        expected_y = 200.0 - 45.0 * (40 * dt)
+        self.assertLess(abs(px - expected_x), 1.5)
+        self.assertLess(abs(py - expected_y), 1.5)
+        self.assertLess(abs(fx - (expected_x - 90.0 * dt)), 1.0)
+        self.assertLess(abs(fy - (expected_y + 45.0 * dt)), 1.0)
+
+
+class TestScoring(unittest.TestCase):
+    def test_perfect_circle_metrics(self) -> None:
+        r = 5.0
+        area = math.pi * r * r
+        perim = 2.0 * math.pi * r
+        self.assertAlmostEqual(compute_circularity(area, perim), 1.0, places=5)
+        self.assertAlmostEqual(equivalent_diameter(area), 10.0, places=5)
+        self.assertAlmostEqual(compute_aspect_ratio(10.0, 10.0), 1.0, places=5)
+        self.assertAlmostEqual(compute_extent(area, 10.0, 10.0), math.pi / 4.0, places=4)
+        self.assertAlmostEqual(compute_solidity(area, area), 1.0, places=5)
+
+    def test_area_bounds_cover_10px_and_scaled_targets(self) -> None:
+        lo, hi = area_bounds(4.0, 80.0)
+        self.assertLess(lo, math.pi * 2.5 * 2.5)
+        self.assertLess(math.pi * 5.0 * 5.0, hi)
+        self.assertLess(math.pi * 20.0 * 20.0, hi)
+
+    def test_deduplicates_overlapping_candidates(self) -> None:
+        a = _cand(100.0, 100.0, d=10.0, score=0.90, polarity="bright")
+        b = _cand(102.0, 101.0, d=10.0, score=0.70, polarity="dark")
+        c = _cand(220.0, 140.0, d=12.0, score=0.80, polarity="bright")
+        kept = deduplicate_candidates([a, b, c])
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(kept[0].cx, 100.0)
+        self.assertEqual(kept[1].cx, 220.0)
+
+    def test_motion_gating_prefers_predicted_target(self) -> None:
+        near = _cand(102.0, 101.0, d=10.0)
+        far_bright = _cand(280.0, 280.0, d=10.0, score=0.95)
+        best = select_best_candidate(
+            [far_bright, near],
+            predicted=(100.0, 100.0),
+            last_diameter=10.0,
+            max_jump_px=40.0,
+        )
+        self.assertIsNotNone(best)
+        self.assertEqual(best.cx, 102.0)
+
+
+class TestMultiTargetAssociation(unittest.TestCase):
+    def test_confirms_multiple_tracks_and_keeps_ids(self) -> None:
+        cfg = TrackerConfig(min_confirm_frames=2, max_miss_frames=3, trace_min_step_px=0.5).clamped()
+        mgr = TrackManager()
+
+        # Frame 1: two tentative detections — nothing confirmed yet (prevents 1-frame noise trails).
+        ev1 = mgr.update([_cand(50.0, 60.0), _cand(300.0, 200.0, d=14.0)], 0.00, cfg)
+        self.assertEqual(len(ev1.active_tracks), 0)
+        self.assertEqual(len(ev1.new_segments), 0)
+
+        # Frame 2: both detections persist -> both confirmed with distinct IDs and initial trail segments!
+        ev2 = mgr.update([_cand(54.0, 61.0), _cand(296.0, 203.0, d=14.5)], 0.033, cfg)
+        self.assertEqual(len(ev2.active_tracks), 2)
+        self.assertEqual(sorted(ev2.confirmed_ids), [1, 2])
+        self.assertGreaterEqual(len(ev2.new_segments), 4)
+        self.assertNotEqual(ev2.active_tracks[0].color_hex, ev2.active_tracks[1].color_hex)
+
+        # Frame 3: target 2 disappears -> still predicted for a bit; target 1 continues smoothly.
+        ev3 = mgr.update([_cand(58.0, 62.0)], 0.066, cfg)
+        states = {t.track_id: t.state for t in ev3.active_tracks}
+        self.assertEqual(states[1], "LOCKED")
+        self.assertEqual(states[2], "PREDICTING")
+
+        # Advance past max_miss_frames -> target 2 expires cleanly; target 1 keeps ID #1.
+        for i in range(4):
+            ev = mgr.update([_cand(62.0 + i * 4.0, 63.0)], 0.10 + i * 0.033, cfg)
+        ids = [t.track_id for t in ev.active_tracks]
+        self.assertEqual(ids, [1])
+        self.assertEqual(mgr.total_confirmed, 2)
+
+    def test_respects_max_targets_limit(self) -> None:
+        cfg = TrackerConfig(min_confirm_frames=1, max_targets=2).clamped()
+        mgr = TrackManager()
+        ev = mgr.update(
+            [_cand(50.0, 50.0, score=0.6), _cand(150.0, 50.0, score=0.9), _cand(250.0, 50.0, score=0.8)],
+            0.0,
+            cfg,
+        )
+        self.assertEqual(len(ev.active_tracks), 2)
+        # Highest-scoring two detections were picked
+        xs = sorted(round(t.x) for t in ev.active_tracks)
+        self.assertEqual(xs, [150, 250])
+
+    def test_ignores_single_frame_noise_spike(self) -> None:
+        cfg = TrackerConfig(min_confirm_frames=2).clamped()
+        mgr = TrackManager()
+        ev1 = mgr.update([_cand(400.0, 300.0)], 0.0, cfg)
+        ev2 = mgr.update([], 0.033, cfg)
+        ev3 = mgr.update([], 0.066, cfg)
+        self.assertEqual(ev1.new_segments, [])
+        self.assertEqual(ev2.new_segments, [])
+        self.assertEqual(ev3.new_segments, [])
+        self.assertEqual(mgr.total_confirmed, 0)
+
+
+class _DummyEngine:
+    def __init__(self) -> None:
+        self.live_config = LiveConfig(TrackerConfig())
+        self.clear_calls = 0
+        self.last_reset_tracks = None
+        self.reset_calls = 0
+
+    def is_stopped(self) -> bool:
+        return True
+
+    def get_status(self):
+        return {
+            "state": "TRACKING",
+            "active_count": 2,
+            "total_tracks": 2,
+            "targets": [
+                {"id": 1, "color": "#6ef05f", "state": "LOCKED", "x": 12.3, "y": 45.6, "diameter": 9.8},
+                {"id": 2, "color": "#28d2ff", "state": "LOCKED", "x": 200.0, "y": 150.0, "diameter": 13.2},
+            ],
+            "trace_count": 2,
+        }
+
+    def get_trace(self, limit=None):
+        pts = [
+            {"id": 1, "t": 0.1, "x": 12.3, "y": 45.6, "d": 9.8},
+            {"id": 2, "t": 0.1, "x": 200.0, "y": 150.0, "d": 13.2},
+        ]
+        return pts[-limit:] if limit else pts
+
+    def clear_trace(self, reset_tracks=False):
+        self.clear_calls += 1
+        self.last_reset_tracks = reset_tracks
+
+    def reset_tracks(self):
+        self.reset_calls += 1
+
+
+class TestHTTPServer(unittest.TestCase):
+    def test_page_load_clears_trails_and_serves_offline_ui(self) -> None:
+        engine = _DummyEngine()
+        server = create_server("127.0.0.1", 0, engine)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        thread.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{port}/") as resp:
+                self.assertEqual(resp.status, 200)
+                html = resp.read().decode("utf-8")
+                self.assertIn("/stream.mjpg", html)
+                self.assertNotIn("https://", html)
+            self.assertEqual(engine.clear_calls, 1)
+            self.assertTrue(engine.last_reset_tracks)
+
+            with urlopen(f"http://127.0.0.1:{port}/api/status") as resp:
+                status = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(status["state"], "TRACKING")
+                self.assertEqual(status["active_count"], 2)
+
+            with urlopen(f"http://127.0.0.1:{port}/api/trace.csv") as resp:
+                csv_text = resp.read().decode("utf-8")
+                self.assertIn("track_id,time_s,x_px,y_px,diameter_px", csv_text)
+                self.assertIn("2,0.1,200.0,150.0,13.2", csv_text)
+
+            req = Request(
+                f"http://127.0.0.1:{port}/api/config",
+                data=json.dumps({"polarity": "dark", "max_targets": 12}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req) as resp:
+                updated = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(updated["polarity"], "dark")
+                self.assertEqual(updated["max_targets"], 12)
+
+            with urlopen(Request(f"http://127.0.0.1:{port}/api/clear-trace", method="POST")) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(engine.clear_calls, 2)
+
+            with urlopen(Request(f"http://127.0.0.1:{port}/api/reset-tracks", method="POST")) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(engine.reset_calls, 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

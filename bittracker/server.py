@@ -1,0 +1,227 @@
+"""Zero-dependency HTTP server serving the offline HTML UI, MJPEG stream, and JSON/SSE API."""
+
+from __future__ import annotations
+
+import csv
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
+import json
+import logging
+from pathlib import Path
+import time
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+log = logging.getLogger("bittracker.http")
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+INDEX_HTML_PATH = STATIC_DIR / "index.html"
+
+
+class BittrackerHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address, handler_class, engine) -> None:
+        self.engine = engine
+        self._index_bytes = INDEX_HTML_PATH.read_bytes()
+        super().__init__(server_address, handler_class)
+
+
+class BittrackerRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        log.debug("%s - %s", self.client_address[0], format % args)
+
+    @property
+    def engine(self):
+        return self.server.engine  # type: ignore[attr-defined]
+
+    def _send_bytes(self, status: int, content_type: str, data: bytes, extra_headers=None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_json(self, status: int, payload: Any) -> None:
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self._send_bytes(status, "application/json; charset=utf-8", raw)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length_hdr = self.headers.get("Content-Length", "0")
+        try:
+            length = min(65536, max(0, int(length_hdr)))
+        except ValueError:
+            length = 0
+        if length == 0:
+            return {}
+        raw = self.rfile.read(length)
+        if not raw:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON body must be an object")
+        return data
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path in ("/", "/index.html"):
+            # Clear persistent trails on page load/reload so tracks stay drawn until reload.
+            self.engine.clear_trace(reset_tracks=True)
+            self._send_bytes(
+                HTTPStatus.OK,
+                "text/html; charset=utf-8",
+                self.server._index_bytes,  # type: ignore[attr-defined]
+            )
+            return
+
+        if path == "/api/health":
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if path == "/api/status":
+            self._send_json(HTTPStatus.OK, self.engine.get_status())
+            return
+
+        if path == "/api/config":
+            self._send_json(HTTPStatus.OK, self.engine.live_config.snapshot().to_public_dict())
+            return
+
+        if path == "/api/trace":
+            qs = parse_qs(parsed.query)
+            limit = None
+            if "limit" in qs:
+                try:
+                    limit = int(qs["limit"][0])
+                except ValueError:
+                    limit = None
+            self._send_json(HTTPStatus.OK, {"points": self.engine.get_trace(limit=limit)})
+            return
+
+        if path == "/api/trace.csv":
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["track_id", "time_s", "x_px", "y_px", "diameter_px"])
+            for pt in self.engine.get_trace():
+                writer.writerow([pt["id"], pt["t"], pt["x"], pt["y"], pt["d"]])
+            self._send_bytes(
+                HTTPStatus.OK,
+                "text/csv; charset=utf-8",
+                buf.getvalue().encode("utf-8"),
+                extra_headers={"Content-Disposition": 'attachment; filename="bittracker-trace.csv"'},
+            )
+            return
+
+        if path == "/api/events":
+            self._handle_sse()
+            return
+
+        if path == "/stream.mjpg":
+            qs = parse_qs(parsed.query)
+            if qs.get("reset", ["0"])[0] == "1":
+                self.engine.clear_trace(reset_tracks=True)
+            self._handle_mjpeg()
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/clear-trace":
+            try:
+                body = self._read_json_body()
+            except Exception:
+                body = {}
+            reset_tracks = bool(body.get("reset_tracks", True))
+            self.engine.clear_trace(reset_tracks=reset_tracks)
+            self._send_json(HTTPStatus.OK, {"ok": True, "trace_count": 0})
+            return
+
+        if path == "/api/reset-tracks":
+            self.engine.reset_tracks()
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if path == "/api/config":
+            try:
+                body = self._read_json_body()
+                updated = self.engine.live_config.update(body)
+                log.info(
+                    "Updated config: polarity=%s thresh=%s d=%.0f..%.0fpx circ=%.2f max_targets=%d scale=%.2f",
+                    updated.polarity,
+                    updated.thresh_mode,
+                    updated.min_diameter,
+                    updated.max_diameter,
+                    updated.min_circularity,
+                    updated.max_targets,
+                    updated.detect_scale,
+                )
+                self._send_json(HTTPStatus.OK, updated.to_public_dict())
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+    def _handle_mjpeg(self) -> None:
+        boundary = b"frame"
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, pre-check=0, post-check=0, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        self.engine.add_stream_client()
+        seq = -1
+        try:
+            while not self.engine.is_stopped():
+                jpeg, new_seq = self.engine.wait_for_jpeg(seq, timeout=1.0)
+                if jpeg is None or new_seq == seq:
+                    continue
+                seq = new_seq
+                header = (
+                    b"--" + boundary + b"\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    b"Content-Length: " + str(len(jpeg)).encode("ascii") + b"\r\n\r\n"
+                )
+                self.wfile.write(header)
+                self.wfile.write(jpeg)
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.engine.remove_stream_client()
+
+    def _handle_sse(self) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        try:
+            while not self.engine.is_stopped():
+                payload = json.dumps(self.engine.get_status(), separators=(",", ":"))
+                chunk = f"data: {payload}\n\n".encode("utf-8")
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                time.sleep(0.10)  # ~10 Hz telemetry
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+
+def create_server(host: str, port: int, engine) -> BittrackerHTTPServer:
+    return BittrackerHTTPServer((host, port), BittrackerRequestHandler, engine)
