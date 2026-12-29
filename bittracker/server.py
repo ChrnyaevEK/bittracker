@@ -133,6 +133,10 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
             self._handle_sse()
             return
 
+        if path == "/frame.jpg":
+            self._handle_single_frame(parse_qs(parsed.query))
+            return
+
         if path == "/stream.mjpg":
             qs = parse_qs(parsed.query)
             if qs.get("reset", ["0"])[0] == "1":
@@ -209,6 +213,39 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
+    def _handle_single_frame(self, qs: dict[str, list[str]]) -> None:
+        if not self.engine.live_config.snapshot().video_enabled:
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+
+        after_seq = -1
+        if "after" in qs:
+            try:
+                after_seq = int(qs["after"][0])
+            except ValueError:
+                after_seq = -1
+
+        jpeg, seq = self.engine.wait_for_jpeg_http(after_seq=after_seq, timeout=0.5)
+        if jpeg is None or (after_seq >= 0 and seq == after_seq):
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Seq", str(seq))
+            self.end_headers()
+            return
+
+        try:
+            self.connection.settimeout(4.0)
+        except OSError:
+            pass
+        self._send_bytes(
+            HTTPStatus.OK,
+            "image/jpeg",
+            jpeg,
+            extra_headers={"X-Frame-Seq": str(seq)},
+        )
+
     def _handle_mjpeg(self) -> None:
         if not self.engine.live_config.snapshot().video_enabled:
             self.send_response(HTTPStatus.NO_CONTENT)
@@ -217,6 +254,11 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
             return
+
+        try:
+            self.connection.settimeout(4.0)
+        except OSError:
+            pass
 
         boundary = b"frame"
         self.send_response(HTTPStatus.OK)
@@ -245,19 +287,26 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                 self.wfile.write(jpeg)
                 self.wfile.write(b"\r\n")
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
             pass
         finally:
             self.close_connection = True
             self.engine.remove_stream_client()
 
     def _handle_sse(self) -> None:
+        try:
+            self.connection.settimeout(4.0)
+        except OSError:
+            pass
+
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
 
+        if hasattr(self.engine, "add_sse_client"):
+            self.engine.add_sse_client()
         last_seq = -1
         last_clear_seq = -1
         try:
@@ -271,6 +320,9 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                         timeout=0.5,
                     )
                     if new_seq == last_seq and new_clear_seq == last_clear_seq:
+                        # Lightweight keepalive comment so stalled Wi-Fi sockets are detected promptly.
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
                         continue
                     last_seq = new_seq
                     last_clear_seq = new_clear_seq
@@ -286,10 +338,12 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
                     self.wfile.flush()
                     time.sleep(0.10)  # ~10 Hz telemetry when video stream is active
-        except (BrokenPipeError, ConnectionResetError, OSError):
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
             pass
         finally:
             self.close_connection = True
+            if hasattr(self.engine, "remove_sse_client"):
+                self.engine.remove_sse_client()
 
 
 def create_server(host: str, port: int, engine) -> BittrackerHTTPServer:

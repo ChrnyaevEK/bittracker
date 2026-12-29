@@ -32,17 +32,19 @@ class TrackerEngine:
         self._frame_width: int = config.width
         self._frame_height: int = config.height
 
-        # Shared JPEG broadcast buffer (zero encoding when stream_clients == 0)
+        # Shared JPEG broadcast buffer (zero encoding when no viewer is connected)
         self._frame_cond = threading.Condition()
         self._latest_jpeg: Optional[bytes] = None
         self._jpeg_seq: int = 0
         self._stream_clients: int = 0
+        self._last_frame_req_ts: float = 0.0
         self._last_encode_ts: float = 0.0
 
         # Shared telemetry snapshot and per-frame notification for trace-only max-rate SSE
         self._status_cond = threading.Condition()
         self._status_seq: int = 0
         self._clear_seq: int = 0
+        self._sse_clients: int = 0
         self._recent_segments: deque[tuple[int, list[list[Any]]]] = deque(maxlen=512)
         self._latest_status: Dict[str, Any] = {
             "state": "STARTING",
@@ -115,10 +117,27 @@ class TrackerEngine:
             count = self._stream_clients
         log.info("Video stream client disconnected (active: %d)", count)
 
+    def add_sse_client(self) -> None:
+        with self._status_cond:
+            self._sse_clients += 1
+
+    def remove_sse_client(self) -> None:
+        with self._status_cond:
+            self._sse_clients = max(0, self._sse_clients - 1)
+
     def wait_for_jpeg(self, last_seq: int, timeout: float = 1.0) -> tuple[Optional[bytes], int]:
         with self._frame_cond:
             if self._jpeg_seq == last_seq and not self._stop_event.is_set():
                 self._frame_cond.wait(timeout=timeout)
+            return self._latest_jpeg, self._jpeg_seq
+
+    def wait_for_jpeg_http(self, after_seq: int = -1, timeout: float = 0.5) -> tuple[Optional[bytes], int]:
+        """Single-frame HTTP long-poll helper that marks the viewer active without log spam."""
+        with self._frame_cond:
+            self._last_frame_req_ts = time.monotonic()
+            if after_seq >= 0 and self._jpeg_seq == after_seq and not self._stop_event.is_set():
+                self._frame_cond.wait(timeout=timeout)
+            self._last_frame_req_ts = time.monotonic()
             return self._latest_jpeg, self._jpeg_seq
 
     def wait_for_status(
@@ -335,7 +354,8 @@ class TrackerEngine:
 
             # Demand-driven JPEG encoding (zero CPU overhead when video is disabled or no viewer is connected)
             with self._frame_cond:
-                clients = self._stream_clients
+                poll_active = (ts - self._last_frame_req_ts) < 2.0
+                clients = self._stream_clients + (1 if poll_active else 0)
             if cfg.video_enabled and clients > 0:
                 encode_interval = 1.0 / float(max(1, cfg.stream_fps))
                 if (ts - self._last_encode_ts) >= encode_interval:
@@ -364,15 +384,9 @@ class TrackerEngine:
                     "id": tr.track_id,
                     "color": tr.color_hex,
                     "state": tr.state,
-                    "x": round(tr.x, 1),
-                    "y": round(tr.y, 1),
-                    "vx": round(tr.vx, 1),
-                    "vy": round(tr.vy, 1),
+                    "x": round(tr.x, 2),
+                    "y": round(tr.y, 2),
                     "diameter": round(tr.diameter, 1),
-                    "width": tr.width,
-                    "height": tr.height,
-                    "circularity": round(tr.circularity, 2),
-                    "contrast": round(tr.contrast, 1),
                 }
                 if target_mm > 0.0 and tr.diameter > 0.0:
                     t_scale = target_mm / tr.diameter
@@ -397,7 +411,6 @@ class TrackerEngine:
             status = {
                 "state": overall_state,
                 "active_count": len(result.tracks),
-                "detections_count": result.detections_count,
                 "total_tracks": tracker.total_confirmed_tracks,
                 "targets": targets_payload,
                 "process_ms": round(ms_ema, 2),
@@ -405,43 +418,35 @@ class TrackerEngine:
                 "trace_count": result.trace_count,
                 "frame_width": self._frame_width,
                 "frame_height": self._frame_height,
-                "base_width": cfg.width,
-                "base_height": cfg.height,
                 "zoom": round(cfg.zoom, 2),
-                "target_diameter_mm": round(target_mm, 3),
                 "mm_per_px": round(mm_per_px, 4) if mm_per_px is not None else None,
                 "precision_mm": round(precision_mm, 4) if precision_mm is not None else None,
-                "measured_d_px": round(measured_d_px, 2) if measured_d_px is not None else None,
-                "camera": self._camera_name,
                 "has_autofocus": bool(camera.has_autofocus),
                 "focus_locked": bool(self._focus_locked or cfg.af_mode == "manual"),
                 "lens_position": self._live_lens_position,
-                "stream_clients": clients,
-                "uptime_s": round(ts - self._start_ts, 1),
-                "frames": frames,
+                "jpeg_seq": self._jpeg_seq,
+                "video_enabled": bool(cfg.video_enabled),
             }
-            encoded_segments: list[list[Any]] = []
-            if result.new_segments:
-                for seg in result.new_segments:
-                    b, g, r = seg.color_bgr
-                    encoded_segments.append(
-                        [
-                            seg.track_id,
-                            f"#{r:02x}{g:02x}{b:02x}",
-                            round(seg.x0, 2),
-                            round(seg.y0, 2),
-                            round(seg.x1, 2),
-                            round(seg.y1, 2),
-                        ]
-                    )
 
             with self._status_cond:
                 self._status_seq += 1
-                if encoded_segments:
+                if not cfg.video_enabled and self._sse_clients > 0 and result.new_segments:
+                    encoded_segments: list[list[Any]] = []
+                    for seg in result.new_segments:
+                        b, g, r = seg.color_bgr
+                        encoded_segments.append(
+                            [
+                                seg.track_id,
+                                f"#{r:02x}{g:02x}{b:02x}",
+                                round(seg.x0, 2),
+                                round(seg.y0, 2),
+                                round(seg.x1, 2),
+                                round(seg.y1, 2),
+                            ]
+                        )
                     self._recent_segments.append((self._status_seq, encoded_segments))
                 status["trace_seq"] = self._status_seq
                 status["clear_seq"] = self._clear_seq
-                status["video_enabled"] = bool(cfg.video_enabled)
                 self._latest_status = status
                 self._status_cond.notify_all()
 

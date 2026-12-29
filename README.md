@@ -89,6 +89,7 @@ Pass flags to `./start.sh` or copy `config.env.example` to `config.env`:
 | `--lens-position` | `0.0` | Manual focus in diopters (`1/m`, e.g. `10.0` ≈ 10 cm) when `--af-mode manual` |
 | `--trace-width` | `2` | Drawn trail thickness in pixels (`1..10`; `1` = sharp single-pixel line) |
 | `--trace-min-step` | `0.75` | Min movement (px) before recording a new trail point (`0` = every move) |
+| `--no-target-symbol` | off | Hide the target circle/crosshair and draw only a 1×1 px dot at the center |
 | `--no-labels` | off | Hide `#ID` and coordinate text on the video overlay |
 | `--log-interval` | `1.0` | Seconds between console summary lines (`0` disables) |
 
@@ -104,7 +105,8 @@ journalctl -u bittracker -f
 ## HTTP Endpoints
 
 - `GET /` — Offline pure HTML UI (reloading clears persistent trails and restarts tracking cleanly)
-- `GET /stream.mjpg` — Live MJPEG stream with persistent trails and active target markers
+- `GET /frame.jpg` — Single-frame JPEG long-poll (`?after=<seq>`) returning `X-Frame-Seq` (used by the web UI to prevent browser MJPEG freezes)
+- `GET /stream.mjpg` — Live MJPEG stream with persistent trails and active target markers (kept for external viewers)
 - `GET /api/config` / `POST /api/config` — Read or live-update tracking parameters
 - `POST /api/save-settings` — Save current live settings to `settings.json` (auto-loaded on restart)
 - `GET /api/events` — Server-Sent Events (~10 Hz with video on; **every tracked frame at max frequency** when `video_enabled=false`, including new trail segments)

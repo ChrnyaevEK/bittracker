@@ -136,6 +136,7 @@ class TestConfig(unittest.TestCase):
                 "pan_x": 0.25,
                 "pan_y": 0.75,
                 "video_enabled": False,
+                "show_target_symbol": False,
                 "fps": 120,
             }
         )
@@ -149,6 +150,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(updated.pan_x, 0.25)
         self.assertEqual(updated.pan_y, 0.75)
         self.assertFalse(updated.video_enabled)
+        self.assertFalse(updated.show_target_symbol)
         self.assertEqual(updated.fps, 120)
         self.assertEqual(updated.port, 8080)
 
@@ -174,6 +176,7 @@ class TestConfig(unittest.TestCase):
                 zoom=3.5,
                 polarity="dark",
                 video_enabled=False,
+                show_target_symbol=False,
                 trace_width=1,
                 target_diameter_mm=12.5,
                 port=9999,
@@ -183,6 +186,7 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(loaded["zoom"], 3.5)
             self.assertEqual(loaded["polarity"], "dark")
             self.assertFalse(loaded["video_enabled"])
+            self.assertFalse(loaded["show_target_symbol"])
             self.assertEqual(loaded["trace_width"], 1)
             self.assertEqual(loaded["target_diameter_mm"], 12.5)
             self.assertNotIn("port", loaded)
@@ -346,12 +350,26 @@ class _DummyEngine:
         self.trigger_af_calls = 0
         self.save_calls = 0
         self.notify_calls = 0
+        self.sse_clients = 0
+        self.jpeg_seq = 7
+        self.jpeg_bytes = b"\xff\xd8\xff\xd9"
 
     def is_stopped(self) -> bool:
         return True
 
     def notify_stream_state(self) -> None:
         self.notify_calls += 1
+
+    def add_sse_client(self) -> None:
+        self.sse_clients += 1
+
+    def remove_sse_client(self) -> None:
+        self.sse_clients = max(0, self.sse_clients - 1)
+
+    def wait_for_jpeg_http(self, after_seq=-1, timeout=0.5):
+        if after_seq >= 0 and after_seq == self.jpeg_seq:
+            return (None, self.jpeg_seq)
+        return (self.jpeg_bytes, self.jpeg_seq)
 
     def save_settings(self):
         self.save_calls += 1
@@ -414,12 +432,23 @@ class TestHTTPServer(unittest.TestCase):
             with urlopen(f"http://127.0.0.1:{port}/") as resp:
                 self.assertEqual(resp.status, 200)
                 html = resp.read().decode("utf-8")
-                self.assertIn("/stream.mjpg", html)
+                self.assertIn("/frame.jpg", html)
+                self.assertNotIn('src="/stream.mjpg"', html)
+                self.assertIn("c-show-target-symbol", html)
                 self.assertIn("c-zoom", html)
                 self.assertNotIn("targets-list", html)
                 self.assertNotIn("https://", html)
             self.assertEqual(engine.clear_calls, 1)
             self.assertTrue(engine.last_reset_tracks)
+
+            with urlopen(f"http://127.0.0.1:{port}/frame.jpg") as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), "image/jpeg")
+                self.assertEqual(resp.headers.get("X-Frame-Seq"), "7")
+                self.assertEqual(resp.read(), engine.jpeg_bytes)
+
+            with urlopen(f"http://127.0.0.1:{port}/frame.jpg?after=7") as resp:
+                self.assertEqual(resp.status, 204)
 
             with urlopen(f"http://127.0.0.1:{port}/api/status") as resp:
                 status = json.loads(resp.read().decode("utf-8"))
@@ -496,6 +525,8 @@ class TestHTTPServer(unittest.TestCase):
                 updated = json.loads(resp.read().decode("utf-8"))
                 self.assertFalse(updated["video_enabled"])
             self.assertEqual(engine.notify_calls, 1)
+            with urlopen(f"http://127.0.0.1:{port}/frame.jpg") as resp:
+                self.assertEqual(resp.status, 204)
             with urlopen(f"http://127.0.0.1:{port}/stream.mjpg") as resp:
                 self.assertEqual(resp.status, 204)
         finally:

@@ -136,21 +136,23 @@ class CircleDetector:
 
             aspect = compute_aspect_ratio(bw, bh)
             extent = compute_extent(area, bw, bh)
-            perim = cv2.arcLength(cnt, True)
-            circularity = compute_circularity(area, perim)
-            hull = cv2.convexHull(cnt)
-            hull_area = cv2.contourArea(hull)
-            solidity = compute_solidity(area, hull_area) if hull_area > 0.0 else 1.0
-
             if use_shape_filter:
                 if aspect < cfg.min_aspect_ratio:
                     continue
                 if extent < cfg.min_extent:
                     continue
+                perim = cv2.arcLength(cnt, True)
+                circularity = compute_circularity(area, perim)
                 if circularity < cfg.min_circularity:
                     continue
+                hull = cv2.convexHull(cnt)
+                hull_area = cv2.contourArea(hull)
+                solidity = compute_solidity(area, hull_area) if hull_area > 0.0 else 1.0
                 if solidity < cfg.min_solidity:
                     continue
+            else:
+                circularity = 1.0
+                solidity = 1.0
 
             eq_diam_work = equivalent_diameter(area)
             eq_diam = eq_diam_work * inv_size
@@ -164,10 +166,10 @@ class CircleDetector:
             ry2 = min(ph, by + bh + pad)
 
             sub_img = blurred[ry1:ry2, rx1:rx2]
-            sub_mask = mask[ry1:ry2, rx1:rx2]
+            sub_mask_bool = mask[ry1:ry2, rx1:rx2] != 0
 
-            fg_pixels = sub_img[sub_mask > 0]
-            bg_pixels = sub_img[sub_mask == 0]
+            fg_pixels = sub_img[sub_mask_bool]
+            bg_pixels = sub_img[~sub_mask_bool]
             if fg_pixels.size == 0 or bg_pixels.size == 0:
                 continue
 
@@ -177,11 +179,12 @@ class CircleDetector:
             if contrast < cfg.min_contrast:
                 continue
 
+            sub_f = sub_img.astype(np.float32)
             if polarity == "bright":
-                weights = np.clip(sub_img.astype(np.float32) - bg_mean, 0.0, None)
+                weights = np.clip(sub_f - bg_mean, 0.0, None)
             else:
-                weights = np.clip(bg_mean - sub_img.astype(np.float32), 0.0, None)
-            weights *= (sub_mask > 0)
+                weights = np.clip(bg_mean - sub_f, 0.0, None)
+            weights *= sub_mask_bool
             w_sum = float(weights.sum())
 
             if w_sum > 1e-3:

@@ -28,7 +28,7 @@
 <body>
   <div class="layout">
     <main class="video">
-      <img id="stream" src="/stream.mjpg" alt="Live camera stream" />
+      <img id="stream" alt="Live camera stream" />
       <canvas id="trace-canvas" width="640" height="480"></canvas>
       <div id="stream-fallback">Stream disconnected — retrying...</div>
     </main>
@@ -165,6 +165,7 @@
         <div><label><input id="c-kalman" type="checkbox" /> Kalman filter</label></div>
         <div><label><input id="c-shape" type="checkbox" /> Shape filter</label></div>
         <div><label><input id="c-show-trace" type="checkbox" /> Show trails</label></div>
+        <div><label><input id="c-show-target-symbol" type="checkbox" checked /> Target symbol</label></div>
         <div><label><input id="c-show-labels" type="checkbox" /> Show labels</label></div>
       </fieldset>
 
@@ -239,7 +240,15 @@
       const btnFocusLock = el("btn-focus-lock");
       let focusLocked = false;
       let videoEnabled = true;
-      let retryTimer = null;
+      let frameLoopActive = false;
+      let frameSeq = -1;
+      let frameAbort = null;
+      let currentObjUrl = null;
+      let consecutiveFrameErrors = 0;
+      let traceRafId = null;
+      let latestTargets = [];
+      let sseSource = null;
+      let lastSseTs = 0;
       let saveTimer = null;
 
       const metrics = {
@@ -279,6 +288,7 @@
         kalman_enabled: el("c-kalman"),
         shape_filter: el("c-shape"),
         show_trace: el("c-show-trace"),
+        show_target_symbol: el("c-show-target-symbol"),
         show_labels: el("c-show-labels"),
         fps: el("c-fps"),
         video_enabled: el("c-video-enabled"),
@@ -321,37 +331,121 @@
         }
       }
 
-      function applyVideoMode(enabled) {
-        videoEnabled = Boolean(enabled);
-        if (videoEnabled) {
-          traceCanvas.style.display = "none";
-          streamImg.style.display = "block";
-          if (!streamImg.getAttribute("src")) {
-            streamImg.src = "/stream.mjpg?t=" + Date.now();
-          }
-        } else {
-          if (retryTimer) {
-            clearTimeout(retryTimer);
-            retryTimer = null;
-          }
-          streamFallback.classList.remove("visible");
-          streamImg.style.display = "none";
-          streamImg.removeAttribute("src");
-          traceCanvas.style.display = "block";
+      function revokeCurrentObjUrl() {
+        if (currentObjUrl) {
+          URL.revokeObjectURL(currentObjUrl);
+          currentObjUrl = null;
         }
       }
 
-      function scheduleStreamRetry() {
-        if (!videoEnabled || retryTimer) return;
-        streamFallback.classList.add("visible");
-        retryTimer = setTimeout(() => {
-          retryTimer = null;
-          if (videoEnabled) streamImg.src = "/stream.mjpg?t=" + Date.now();
-        }, 1200);
+      function stopFrameLoop() {
+        frameLoopActive = false;
+        if (frameAbort) {
+          frameAbort.abort();
+          frameAbort = null;
+        }
+        streamFallback.classList.remove("visible");
       }
 
-      streamImg.addEventListener("load", () => streamFallback.classList.remove("visible"));
-      streamImg.addEventListener("error", scheduleStreamRetry);
+      function sleepMs(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      }
+
+      function decodeImageUrl(url) {
+        return new Promise((resolve) => {
+          const prev = currentObjUrl;
+          currentObjUrl = url;
+          let settled = false;
+          const finish = (ok) => {
+            if (settled) return;
+            settled = true;
+            if (prev && prev !== url) URL.revokeObjectURL(prev);
+            if (!ok && currentObjUrl === url) {
+              URL.revokeObjectURL(url);
+              currentObjUrl = null;
+            }
+            resolve(ok);
+          };
+          streamImg.onload = () => finish(true);
+          streamImg.onerror = () => finish(false);
+          streamImg.src = url;
+        });
+      }
+
+      async function startFrameLoop() {
+        if (frameLoopActive || !videoEnabled) return;
+        frameLoopActive = true;
+        consecutiveFrameErrors = 0;
+
+        while (frameLoopActive && videoEnabled) {
+          const controller = new AbortController();
+          frameAbort = controller;
+          const timeoutId = setTimeout(() => controller.abort(), 3500);
+          try {
+            const res = await fetch("/frame.jpg?after=" + frameSeq, {
+              cache: "no-store",
+              signal: controller.signal,
+            });
+            clearTimeout(timeoutId);
+            if (!frameLoopActive || !videoEnabled) break;
+
+            if (res.status === 204) {
+              consecutiveFrameErrors = 0;
+              await sleepMs(20);
+              continue;
+            }
+            if (!res.ok) {
+              throw new Error("HTTP " + res.status);
+            }
+
+            const seqHeader = res.headers.get("X-Frame-Seq");
+            const blob = await res.blob();
+            if (!frameLoopActive || !videoEnabled) break;
+
+            if (seqHeader !== null) {
+              const parsed = Number(seqHeader);
+              if (Number.isFinite(parsed)) frameSeq = parsed;
+            }
+
+            const url = URL.createObjectURL(blob);
+            const ok = await decodeImageUrl(url);
+            if (!ok) throw new Error("decode failed");
+
+            consecutiveFrameErrors = 0;
+            streamFallback.classList.remove("visible");
+          } catch (err) {
+            clearTimeout(timeoutId);
+            if (!frameLoopActive || !videoEnabled) break;
+            consecutiveFrameErrors += 1;
+            if (consecutiveFrameErrors >= 2) {
+              streamFallback.classList.add("visible");
+            }
+            await sleepMs(Math.min(1200, 150 * consecutiveFrameErrors));
+          } finally {
+            if (frameAbort === controller) frameAbort = null;
+          }
+        }
+        frameLoopActive = false;
+      }
+
+      function applyVideoMode(enabled) {
+        const next = Boolean(enabled);
+        videoEnabled = next;
+        if (videoEnabled) {
+          traceCanvas.style.display = "none";
+          streamImg.style.display = "block";
+          startFrameLoop();
+        } else {
+          stopFrameLoop();
+          streamImg.style.display = "none";
+          streamImg.onload = null;
+          streamImg.onerror = null;
+          streamImg.removeAttribute("src");
+          revokeCurrentObjUrl();
+          traceCanvas.style.display = "block";
+          scheduleTraceDraw();
+        }
+      }
 
       function formatLens(d) {
         const val = Number(d ?? 0);
@@ -362,6 +456,51 @@
       function syncFocusLockButton(locked) {
         focusLocked = Boolean(locked);
         btnFocusLock.textContent = focusLocked ? "Unlock AF" : "Lock Focus";
+      }
+
+      function drawTraceFrame() {
+        traceRafId = null;
+        traceCtx.drawImage(trailCanvas, 0, 0);
+        if (!Array.isArray(latestTargets) || latestTargets.length === 0) return;
+
+        const showSymbol = inputs.show_target_symbol.checked;
+        const showLabels = inputs.show_labels.checked;
+        if (showLabels) traceCtx.font = "11px monospace";
+
+        for (const t of latestTargets) {
+          const col = t.color || "#6ef05f";
+          if (showSymbol) {
+            const r = Math.max(2, (t.diameter || 2) * 0.5);
+            traceCtx.strokeStyle = col;
+            traceCtx.lineWidth = 1;
+            traceCtx.beginPath();
+            traceCtx.arc(t.x, t.y, r, 0, Math.PI * 2);
+            traceCtx.stroke();
+            traceCtx.beginPath();
+            traceCtx.moveTo(t.x - r - 3, t.y);
+            traceCtx.lineTo(t.x + r + 3, t.y);
+            traceCtx.moveTo(t.x, t.y - r - 3);
+            traceCtx.lineTo(t.x, t.y + r + 3);
+            traceCtx.stroke();
+            if (showLabels) {
+              traceCtx.fillStyle = col;
+              traceCtx.fillText("#" + t.id, t.x + r + 4, t.y - 2);
+            }
+          } else {
+            const px = Math.round(t.x);
+            const py = Math.round(t.y);
+            traceCtx.fillStyle = col;
+            traceCtx.fillRect(px, py, 1, 1);
+            if (showLabels) {
+              traceCtx.fillText("#" + t.id, px + 3, py - 2);
+            }
+          }
+        }
+      }
+
+      function scheduleTraceDraw() {
+        if (traceRafId !== null) return;
+        traceRafId = requestAnimationFrame(drawTraceFrame);
       }
 
       function renderTraceOnly(s) {
@@ -381,29 +520,10 @@
           }
         }
 
-        traceCtx.drawImage(trailCanvas, 0, 0);
         if (Array.isArray(s.targets)) {
-          traceCtx.font = "11px monospace";
-          for (const t of s.targets) {
-            const col = t.color || "#6ef05f";
-            const r = Math.max(2, (t.diameter || 2) * 0.5);
-            traceCtx.strokeStyle = col;
-            traceCtx.lineWidth = 1;
-            traceCtx.beginPath();
-            traceCtx.arc(t.x, t.y, r, 0, Math.PI * 2);
-            traceCtx.stroke();
-            traceCtx.beginPath();
-            traceCtx.moveTo(t.x - r - 3, t.y);
-            traceCtx.lineTo(t.x + r + 3, t.y);
-            traceCtx.moveTo(t.x, t.y - r - 3);
-            traceCtx.lineTo(t.x, t.y + r + 3);
-            traceCtx.stroke();
-            if (inputs.show_labels.checked) {
-              traceCtx.fillStyle = col;
-              traceCtx.fillText("#" + t.id, t.x + r + 4, t.y - 2);
-            }
-          }
+          latestTargets = s.targets;
         }
+        scheduleTraceDraw();
       }
 
       function renderStatus(s) {
@@ -499,6 +619,7 @@
         inputs.kalman_enabled.checked = cfg.kalman_enabled !== false;
         inputs.shape_filter.checked = cfg.shape_filter !== false;
         inputs.show_trace.checked = Boolean(cfg.show_trace);
+        inputs.show_target_symbol.checked = cfg.show_target_symbol !== false;
         inputs.show_labels.checked = Boolean(cfg.show_labels);
         inputs.fps.value = cfg.fps ?? 30;
         inputs.video_enabled.checked = cfg.video_enabled !== false;
@@ -587,7 +708,14 @@
       inputs.kalman_enabled.addEventListener("change", () => patchConfig({ kalman_enabled: inputs.kalman_enabled.checked }));
       inputs.shape_filter.addEventListener("change", () => patchConfig({ shape_filter: inputs.shape_filter.checked }));
       inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
-      inputs.show_labels.addEventListener("change", () => patchConfig({ show_labels: inputs.show_labels.checked }));
+      inputs.show_target_symbol.addEventListener("change", () => {
+        if (!videoEnabled) scheduleTraceDraw();
+        patchConfig({ show_target_symbol: inputs.show_target_symbol.checked });
+      });
+      inputs.show_labels.addEventListener("change", () => {
+        if (!videoEnabled) scheduleTraceDraw();
+        patchConfig({ show_labels: inputs.show_labels.checked });
+      });
       inputs.fps.addEventListener("change", () => patchConfig({ fps: Number(inputs.fps.value) }));
       inputs.video_enabled.addEventListener("change", () => {
         applyVideoMode(inputs.video_enabled.checked);
@@ -624,23 +752,50 @@
         }, 250);
       }
 
-      if (typeof EventSource !== "undefined") {
-        const es = new EventSource("/api/events");
-        es.onmessage = (ev) => {
+      function connectSSE() {
+        if (sseSource) {
+          sseSource.close();
+          sseSource = null;
+        }
+        lastSseTs = Date.now();
+        sseSource = new EventSource("/api/events");
+        sseSource.onmessage = (ev) => {
+          lastSseTs = Date.now();
           try {
             renderStatus(JSON.parse(ev.data));
           } catch {
             // ignore malformed packet
           }
         };
-        es.onerror = () => {
+        sseSource.onerror = () => {
           stateText.textContent = "RECONNECTING";
         };
+      }
+
+      if (typeof EventSource !== "undefined") {
+        connectSSE();
+        setInterval(() => {
+          if (Date.now() - lastSseTs > 6000) {
+            stateText.textContent = "RECONNECTING";
+            connectSSE();
+          }
+        }, 3000);
       } else {
         startPolling();
       }
 
-      loadConfig();
+      window.addEventListener("pagehide", () => {
+        stopFrameLoop();
+        revokeCurrentObjUrl();
+        if (sseSource) {
+          sseSource.close();
+          sseSource = null;
+        }
+      });
+
+      loadConfig().finally(() => {
+        if (videoEnabled) startFrameLoop();
+      });
     })();
   </script>
 </body>

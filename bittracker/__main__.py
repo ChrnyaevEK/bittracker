@@ -126,6 +126,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-jump", type=float, default=float(os.getenv("BITTRACKER_MAX_JUMP_PX", "150")), help="Max px jump between frames for association (default: 150)")
     p.add_argument("--trace-width", type=int, default=int(os.getenv("BITTRACKER_TRACE_WIDTH", "2")), help="Drawn trace line width in pixels, 1..10 (default: 2)")
     p.add_argument("--trace-min-step", type=float, default=float(os.getenv("BITTRACKER_TRACE_MIN_STEP_PX", "0.75")), help="Min px move before adding a new trace point; 0 logs every move (default: 0.75)")
+    p.add_argument("--no-target-symbol", action="store_true", default=os.getenv("BITTRACKER_SHOW_TARGET_SYMBOL", "1") == "0", help="Hide circle/crosshair symbol and draw only a 1px center dot")
     p.add_argument("--no-labels", action="store_true", help="Hide #ID/coordinate labels next to targets")
 
     # Logging
@@ -183,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
         max_jump_px=args.max_jump,
         trace_width=args.trace_width,
         trace_min_step_px=args.trace_min_step,
+        show_target_symbol=not args.no_target_symbol,
         show_labels=not args.no_labels,
         log_interval=args.log_interval,
         log_level=str(args.log_level).upper(),

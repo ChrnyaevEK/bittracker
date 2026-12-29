@@ -77,6 +77,7 @@ class TrackerConfig:
     max_trace_points: int = 200000  # generous cap for CSV/JSON export history
     show_overlay: bool = True
     show_trace: bool = True
+    show_target_symbol: bool = True
     show_labels: bool = True
 
     # Console logging
@@ -176,6 +177,7 @@ LIVE_CONFIG_KEYS = {
     "trace_min_step_px",
     "show_overlay",
     "show_trace",
+    "show_target_symbol",
     "show_labels",
     "fps",
     "video_enabled",

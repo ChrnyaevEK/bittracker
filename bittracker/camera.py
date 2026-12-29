@@ -391,22 +391,20 @@ class Picamera2Backend:
             return False
 
     def get_lens_position(self) -> Optional[float]:
+        return self._last_lens_position
+
+    def lock_focus(self, fallback_pos: float = 0.0) -> Tuple[bool, float]:
         if not self.has_autofocus:
-            return None
+            return (False, float(fallback_pos))
+        # Read fresh metadata only when explicitly locking focus.
         try:
             meta = self._picam2.capture_metadata()
             val = meta.get("LensPosition") if isinstance(meta, dict) else None
             if val is not None:
                 self._last_lens_position = max(0.0, min(15.0, float(val)))
         except Exception as exc:
-            log.debug("Unable to read LensPosition metadata: %s", exc)
-        return self._last_lens_position
-
-    def lock_focus(self, fallback_pos: float = 0.0) -> Tuple[bool, float]:
-        if not self.has_autofocus:
-            return (False, float(fallback_pos))
-        current = self.get_lens_position()
-        pos = fallback_pos if current is None else current
+            log.debug("Unable to read LensPosition metadata on lock: %s", exc)
+        pos = fallback_pos if self._last_lens_position is None else self._last_lens_position
         pos = round(max(0.0, min(15.0, float(pos))), 2)
         ok = self.set_focus("manual", "full", pos)
         if ok:
@@ -428,13 +426,23 @@ class Picamera2Backend:
         return False
 
     def read(self) -> Tuple[Optional[object], Optional[object], float]:
-        yuv = self._picam2.capture_array("main")
+        req = self._picam2.capture_request()
         ts = time.monotonic()
-        if yuv is None:
-            return None, None, ts
-        # YUV420 first `height` rows are the grayscale Y plane; slice width to ignore row padding.
-        gray = self._np.ascontiguousarray(yuv[: self._height, : self._width])
-        return gray, None, ts
+        try:
+            if self.has_autofocus:
+                meta = req.get_metadata()
+                if isinstance(meta, dict):
+                    val = meta.get("LensPosition")
+                    if val is not None:
+                        self._last_lens_position = max(0.0, min(15.0, float(val)))
+            yuv = req.make_array("main")
+            if yuv is None:
+                return None, None, ts
+            # YUV420 first `height` rows are the grayscale Y plane; slice width to ignore row padding.
+            gray = self._np.ascontiguousarray(yuv[: self._height, : self._width])
+            return gray, None, ts
+        finally:
+            req.release()
 
     def close(self) -> None:
         try:

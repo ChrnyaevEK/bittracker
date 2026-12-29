@@ -25,6 +25,7 @@ class OverlayRenderer:
         self._np = np
         self._trail_layer = None
         self._trail_mask = None
+        self._canvas_buf = None
         self._shape: Tuple[int, int] | None = None
 
     def _ensure_layer(self, height: int, width: int) -> None:
@@ -34,6 +35,7 @@ class OverlayRenderer:
         self._shape = (height, width)
         self._trail_layer = np.zeros((height, width, 3), dtype=np.uint8)
         self._trail_mask = np.zeros((height, width), dtype=np.uint8)
+        self._canvas_buf = None
 
     def clear_trails(self) -> None:
         if self._trail_layer is not None:
@@ -86,21 +88,24 @@ class OverlayRenderer:
     ):
         """Composite persistent tracks and live markers onto a preview BGR frame."""
         cv2 = self._cv2
+        fh, fw = gray.shape[:2]
         if color is not None:
             canvas = color.copy()
         else:
-            canvas = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            if self._canvas_buf is None or self._canvas_buf.shape[:2] != (fh, fw):
+                self._canvas_buf = self._np.empty((fh, fw, 3), dtype=self._np.uint8)
+            cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR, dst=self._canvas_buf)
+            canvas = self._canvas_buf
 
         if not cfg.show_overlay:
             return canvas
-
-        fh, fw = canvas.shape[:2]
 
         # Composite persistent trail layer (O(1) regardless of trace age or point count)
         if cfg.show_trace and self._trail_layer is not None and self._shape == (fh, fw):
             cv2.copyTo(self._trail_layer, self._trail_mask, canvas)
 
         # Draw active target markers on top of the persistent trails
+        show_symbol = bool(getattr(cfg, "show_target_symbol", True))
         for tr in tracks:
             cx = int(round(tr.x))
             cy = int(round(tr.y))
@@ -108,19 +113,24 @@ class OverlayRenderer:
 
             col = tr.color_bgr if tr.state == "LOCKED" else (60, 195, 255)
 
-            cv2.circle(canvas, (cx, cy), rad + 2, col, 1, cv2.LINE_AA)
-            tick = rad + 9
-            gap = rad + 3
-            cv2.line(canvas, (cx - tick, cy), (cx - gap, cy), col, 1)
-            cv2.line(canvas, (cx + gap, cy), (cx + tick, cy), col, 1)
-            cv2.line(canvas, (cx, cy - tick), (cx, cy - gap), col, 1)
-            cv2.line(canvas, (cx, cy + gap), (cx, cy + tick), col, 1)
-            cv2.circle(canvas, (cx, cy), 1, (255, 255, 255), -1)
+            if show_symbol:
+                cv2.circle(canvas, (cx, cy), rad + 2, col, 1, cv2.LINE_AA)
+                tick = rad + 9
+                gap = rad + 3
+                cv2.line(canvas, (cx - tick, cy), (cx - gap, cy), col, 1)
+                cv2.line(canvas, (cx + gap, cy), (cx + tick, cy), col, 1)
+                cv2.line(canvas, (cx, cy - tick), (cx, cy - gap), col, 1)
+                cv2.line(canvas, (cx, cy + gap), (cx, cy + tick), col, 1)
+                cv2.circle(canvas, (cx, cy), 1, (255, 255, 255), -1)
+            else:
+                if 0 <= cx < fw and 0 <= cy < fh:
+                    canvas[cy, cx] = col
 
             if cfg.show_labels:
                 label = f"#{tr.track_id} ({tr.x:.0f},{tr.y:.0f}) d={tr.diameter:.1f}"
-                tx = min(max(6, cx + rad + 9), max(6, fw - 170))
-                ty = max(16, cy - rad - 5)
+                offset = rad + 9 if show_symbol else 6
+                tx = min(max(6, cx + offset), max(6, fw - 170))
+                ty = max(16, cy - (rad + 5 if show_symbol else 5))
                 cv2.putText(
                     canvas,
                     label,
