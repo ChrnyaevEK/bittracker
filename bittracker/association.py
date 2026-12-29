@@ -15,6 +15,7 @@ import math
 from typing import List, Optional, Sequence, Tuple
 
 from .config import TrackerConfig
+from .filters import MotionFilter2D
 from .kalman import Kalman2D
 from .scoring import Candidate
 
@@ -74,6 +75,8 @@ class ManagedTrack:
     # Positions buffered before confirmation so trail starts where the target appeared.
     pending_points: List[Tuple[float, float, float, float]] = field(default_factory=list)
     last_drawn_xy: Optional[Tuple[float, float]] = None
+    motion_filter: MotionFilter2D = field(default_factory=MotionFilter2D)
+    filtered_xy: Optional[Tuple[float, float]] = None
 
     @property
     def state(self) -> str:
@@ -234,8 +237,18 @@ class TrackManager:
             tr.misses = 0
             tr.last_ts = timestamp
 
+            out_x, out_y = tr.motion_filter.apply(
+                fx,
+                fy,
+                dt,
+                cfg.motion_filter_mode,
+                cfg.motion_filter_low_hz,
+                cfg.motion_filter_high_hz,
+            )
+            tr.filtered_xy = (out_x, out_y)
+
             if not tr.confirmed:
-                tr.pending_points.append((timestamp, fx, fy, cand.diameter))
+                tr.pending_points.append((timestamp, out_x, out_y, cand.diameter))
                 if tr.hits >= cfg.min_confirm_frames:
                     tr.confirmed = True
                     self._total_confirmed += 1
@@ -244,7 +257,7 @@ class TrackManager:
             else:
                 min_step = 0.0 if cfg.trace_scroll else cfg.trace_min_step_px
                 self._append_confirmed_point(
-                    tr, timestamp, fx, fy, cand.diameter, min_step, new_segments, new_trace_points
+                    tr, timestamp, out_x, out_y, cand.diameter, min_step, new_segments, new_trace_points
                 )
 
         # 4. Mark unmatched tracks as missed; prune expired tracks
@@ -303,7 +316,10 @@ class TrackManager:
         for tr in self._tracks:
             if not tr.confirmed:
                 continue
-            x, y = tr.kalman.position
+            if tr.filtered_xy is not None and cfg.motion_filter_mode != "off":
+                x, y = tr.filtered_xy
+            else:
+                x, y = tr.kalman.position
             vx, vy = tr.kalman.velocity
             snapshots.append(
                 TrackSnapshot(

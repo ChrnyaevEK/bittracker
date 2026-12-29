@@ -20,6 +20,7 @@ from bittracker.config import (
     save_settings,
     select_sensor_mode,
 )
+from bittracker.filters import MotionFilter2D
 from bittracker.kalman import Kalman2D
 from bittracker.scoring import (
     Candidate,
@@ -70,6 +71,9 @@ class TestConfig(unittest.TestCase):
             lens_position=99.0,
             trace_width=25,
             trace_scroll_px=99,
+            motion_filter_mode="bandpass",
+            motion_filter_low_hz=10.0,
+            motion_filter_high_hz=5.0,
             zoom=99.0,
             pan_x=-2.0,
             pan_y=3.0,
@@ -97,6 +101,9 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.lens_position, 15.0)
         self.assertEqual(cfg.trace_width, 10)
         self.assertEqual(cfg.trace_scroll_px, 20)
+        self.assertEqual(cfg.motion_filter_mode, "bandpass")
+        self.assertEqual(cfg.motion_filter_low_hz, 10.0)
+        self.assertGreater(cfg.motion_filter_high_hz, cfg.motion_filter_low_hz)
         self.assertEqual(cfg.zoom, 8.0)
         self.assertEqual(cfg.pan_x, 0.0)
         self.assertEqual(cfg.pan_y, 1.0)
@@ -211,6 +218,9 @@ class TestConfig(unittest.TestCase):
                 trace_width=1,
                 trace_scroll=True,
                 trace_scroll_px=3,
+                motion_filter_mode="lowpass",
+                motion_filter_low_hz=0.8,
+                motion_filter_high_hz=3.5,
                 target_diameter_mm=12.5,
                 port=9999,
             ).clamped()
@@ -228,6 +238,9 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(loaded["trace_width"], 1)
             self.assertTrue(loaded["trace_scroll"])
             self.assertEqual(loaded["trace_scroll_px"], 3)
+            self.assertEqual(loaded["motion_filter_mode"], "lowpass")
+            self.assertEqual(loaded["motion_filter_low_hz"], 0.8)
+            self.assertEqual(loaded["motion_filter_high_hz"], 3.5)
             self.assertEqual(loaded["target_diameter_mm"], 12.5)
             self.assertNotIn("port", loaded)
             self.assertEqual(load_saved_settings(Path(tmp) / "missing.json"), {})
@@ -251,6 +264,53 @@ class TestKalman(unittest.TestCase):
         self.assertLess(abs(py - expected_y), 1.5)
         self.assertLess(abs(fx - (expected_x - 90.0 * dt)), 1.0)
         self.assertLess(abs(fy - (expected_y + 45.0 * dt)), 1.0)
+
+
+class TestMotionFilter(unittest.TestCase):
+    def test_off_passthrough(self) -> None:
+        mf = MotionFilter2D()
+        self.assertEqual(mf.apply(123.4, 567.8, 0.016, "off", 0.5, 5.0), (123.4, 567.8))
+
+    def test_lowpass_suppresses_high_frequency_jitter(self) -> None:
+        mf = MotionFilter2D()
+        dt = 1.0 / 60.0
+        amp_in = 10.0
+        outs = []
+        for i in range(180):
+            t = i * dt
+            x = 200.0 + amp_in * math.sin(2.0 * math.pi * 15.0 * t)
+            ox, _ = mf.apply(x, 100.0, dt, "lowpass", 0.5, 1.5)
+            if i >= 60:
+                outs.append(ox - 200.0)
+        peak_out = max(abs(v) for v in outs)
+        self.assertLess(peak_out, amp_in * 0.25)
+
+    def test_highpass_removes_slow_drift_and_stays_anchored(self) -> None:
+        mf = MotionFilter2D()
+        dt = 1.0 / 60.0
+        outs_slow = []
+        for i in range(240):
+            x = 300.0 + 0.5 * i  # steady slow ramp
+            ox, _ = mf.apply(x, 100.0, dt, "highpass", 2.0, 20.0)
+            if i >= 120:
+                outs_slow.append(ox - 300.0)
+        # Should stay centered near anchor (300) instead of drifting up to 420.
+        self.assertLess(max(abs(v) for v in outs_slow), 10.0)
+
+    def test_bandpass_keeps_passband_and_attenuates_noise(self) -> None:
+        mf_pass = MotionFilter2D()
+        mf_noise = MotionFilter2D()
+        dt = 1.0 / 100.0
+        pass_vals = []
+        noise_vals = []
+        for i in range(300):
+            t = i * dt
+            op, _ = mf_pass.apply(100.0 + 10.0 * math.sin(2.0 * math.pi * 5.0 * t), 50.0, dt, "bandpass", 2.0, 12.0)
+            on, _ = mf_noise.apply(100.0 + 10.0 * math.sin(2.0 * math.pi * 40.0 * t), 50.0, dt, "bandpass", 2.0, 12.0)
+            if i >= 100:
+                pass_vals.append(op - 100.0)
+                noise_vals.append(on - 100.0)
+        self.assertGreater(max(abs(v) for v in pass_vals), max(abs(v) for v in noise_vals) * 2.0)
 
 
 class TestScoring(unittest.TestCase):
@@ -501,6 +561,9 @@ class TestHTTPServer(unittest.TestCase):
                 self.assertIn("c-show-target-symbol", html)
                 self.assertIn("c-trace-scroll", html)
                 self.assertIn("c-trace-scroll-px", html)
+                self.assertIn("c-mf-mode", html)
+                self.assertIn("c-mf-low", html)
+                self.assertIn("c-mf-high", html)
                 self.assertIn("c-view-mode", html)
                 self.assertIn("c-morph-order", html)
                 self.assertIn("c-morph-kernel", html)

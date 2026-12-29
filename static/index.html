@@ -188,6 +188,23 @@
           <input id="c-trace-step" type="number" min="0" max="10" step="0.25" />
         </div>
         <div><label><input id="c-kalman" type="checkbox" /> Kalman filter</label></div>
+        <div class="row">
+          <label for="c-mf-mode">Motion filter</label>
+          <select id="c-mf-mode">
+            <option value="off">Off</option>
+            <option value="lowpass">Low-pass</option>
+            <option value="highpass">High-pass</option>
+            <option value="bandpass">Band-pass</option>
+          </select>
+        </div>
+        <div id="wrap-mf-low" class="row" style="display:none;">
+          <label for="c-mf-low">Low cut (Hz)</label>
+          <input id="c-mf-low" type="number" min="0.05" max="60" step="0.1" />
+        </div>
+        <div id="wrap-mf-high" class="row" style="display:none;">
+          <label for="c-mf-high">High cut (Hz)</label>
+          <input id="c-mf-high" type="number" min="0.05" max="60" step="0.1" />
+        </div>
         <div><label><input id="c-shape" type="checkbox" /> Shape filter</label></div>
         <div><label><input id="c-show-trace" type="checkbox" /> Show trails</label></div>
         <div><label><input id="c-trace-scroll" type="checkbox" /> Scroll trace</label></div>
@@ -347,6 +364,9 @@
         trace_width: el("c-trace-width"),
         trace_min_step_px: el("c-trace-step"),
         kalman_enabled: el("c-kalman"),
+        motion_filter_mode: el("c-mf-mode"),
+        motion_filter_low_hz: el("c-mf-low"),
+        motion_filter_high_hz: el("c-mf-high"),
         shape_filter: el("c-shape"),
         show_trace: el("c-show-trace"),
         trace_scroll: el("c-trace-scroll"),
@@ -365,6 +385,8 @@
 
       const wrapAdaptive = el("wrap-adaptive");
       const wrapFixed = el("wrap-fixed");
+      const wrapMfLow = el("wrap-mf-low");
+      const wrapMfHigh = el("wrap-mf-high");
       const wrapAfRange = el("wrap-af-range");
       const wrapLens = el("wrap-lens");
       const wrapLensVal = el("wrap-lens-val");
@@ -873,6 +895,12 @@
         wrapFixed.style.display = isFixed ? "flex" : "none";
       }
 
+      function syncMotionFilterVisibility() {
+        const m = inputs.motion_filter_mode.value;
+        wrapMfLow.style.display = (m === "highpass" || m === "bandpass") ? "flex" : "none";
+        wrapMfHigh.style.display = (m === "lowpass" || m === "bandpass") ? "flex" : "none";
+      }
+
       function syncFocusVisibility() {
         const isManual = inputs.af_mode.value === "manual";
         wrapAfRange.style.display = isManual ? "none" : "flex";
@@ -923,6 +951,9 @@
         inputs.trace_width.value = cfg.trace_width ?? 2;
         inputs.trace_min_step_px.value = cfg.trace_min_step_px ?? 0.75;
         inputs.kalman_enabled.checked = cfg.kalman_enabled !== false;
+        inputs.motion_filter_mode.value = cfg.motion_filter_mode || "off";
+        inputs.motion_filter_low_hz.value = cfg.motion_filter_low_hz ?? 0.5;
+        inputs.motion_filter_high_hz.value = cfg.motion_filter_high_hz ?? 5.0;
         inputs.shape_filter.checked = cfg.shape_filter !== false;
         inputs.show_trace.checked = Boolean(cfg.show_trace);
         inputs.trace_scroll.checked = Boolean(cfg.trace_scroll);
@@ -941,6 +972,7 @@
         inputs.lens_position.value = cfg.lens_position ?? 0;
         valLens.textContent = formatLens(cfg.lens_position ?? 0);
         syncThreshVisibility();
+        syncMotionFilterVisibility();
         syncFocusVisibility();
       }
 
@@ -1019,6 +1051,12 @@
       inputs.trace_width.addEventListener("change", () => patchConfig({ trace_width: Number(inputs.trace_width.value) }));
       inputs.trace_min_step_px.addEventListener("change", () => patchConfig({ trace_min_step_px: Number(inputs.trace_min_step_px.value) }));
       inputs.kalman_enabled.addEventListener("change", () => patchConfig({ kalman_enabled: inputs.kalman_enabled.checked }));
+      inputs.motion_filter_mode.addEventListener("change", () => {
+        syncMotionFilterVisibility();
+        patchConfig({ motion_filter_mode: inputs.motion_filter_mode.value });
+      });
+      inputs.motion_filter_low_hz.addEventListener("change", () => patchConfig({ motion_filter_low_hz: Number(inputs.motion_filter_low_hz.value) }));
+      inputs.motion_filter_high_hz.addEventListener("change", () => patchConfig({ motion_filter_high_hz: Number(inputs.motion_filter_high_hz.value) }));
       inputs.shape_filter.addEventListener("change", () => patchConfig({ shape_filter: inputs.shape_filter.checked }));
       inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
       inputs.trace_scroll.addEventListener("change", () => patchConfig({ trace_scroll: inputs.trace_scroll.checked }));

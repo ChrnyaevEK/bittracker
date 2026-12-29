@@ -16,6 +16,7 @@ VALID_AF_MODES = ("continuous", "auto", "manual")
 VALID_AF_RANGES = ("full", "macro", "normal")
 VALID_VIEW_MODES = ("raw", "processed")
 VALID_MORPH_ORDERS = ("erode_dilate", "dilate_erode")
+VALID_MOTION_FILTER_MODES = ("off", "lowpass", "highpass", "bandpass")
 
 
 @dataclass
@@ -71,6 +72,9 @@ class TrackerConfig:
 
     # Multi-target tracking
     kalman_enabled: bool = True  # False disables smoothing filter for raw pixel/sub-pixel tracking
+    motion_filter_mode: str = "off"  # off | lowpass | highpass | bandpass
+    motion_filter_low_hz: float = 0.5  # high-pass / band-pass lower cutoff frequency (Hz)
+    motion_filter_high_hz: float = 5.0  # low-pass / band-pass upper cutoff frequency (Hz)
     max_targets: int = 16
     min_confirm_frames: int = 2  # consecutive hits before confirming a new target & drawing trail
     max_miss_frames: int = 6  # predict briefly through occlusions before closing an active track
@@ -154,6 +158,12 @@ class TrackerConfig:
         c.min_contrast = max(0.0, min(200.0, float(c.min_contrast)))
 
         c.max_targets = max(1, min(64, int(c.max_targets)))
+        if c.motion_filter_mode not in VALID_MOTION_FILTER_MODES:
+            c.motion_filter_mode = "off"
+        c.motion_filter_low_hz = max(0.05, min(60.0, float(c.motion_filter_low_hz)))
+        c.motion_filter_high_hz = max(0.05, min(60.0, float(c.motion_filter_high_hz)))
+        if c.motion_filter_mode == "bandpass" and c.motion_filter_high_hz <= c.motion_filter_low_hz:
+            c.motion_filter_high_hz = min(60.0, c.motion_filter_low_hz + 0.1)
         c.min_confirm_frames = max(1, min(15, int(c.min_confirm_frames)))
         c.max_miss_frames = max(1, min(60, int(c.max_miss_frames)))
         c.max_jump_px = max(10.0, min(1500.0, float(c.max_jump_px)))
@@ -195,6 +205,9 @@ LIVE_CONFIG_KEYS = {
     "min_solidity",
     "min_contrast",
     "kalman_enabled",
+    "motion_filter_mode",
+    "motion_filter_low_hz",
+    "motion_filter_high_hz",
     "max_targets",
     "min_confirm_frames",
     "max_miss_frames",
