@@ -83,7 +83,10 @@ Pass flags to `./start.sh` or copy `config.env.example` to `config.env`:
 | `--max-targets` | `16` | Maximum concurrent targets (`1..64`) |
 | `--min-confirm` | `2` | Consecutive detections required before confirming & drawing a track |
 | `--max-miss` | `6` | Frames to predict through brief occlusions before ending a track |
-| `--max-jump` | `65` | Max frame-to-frame distance (px) for track association |
+| `--max-jump` | `150` | Max frame-to-frame distance (px) for track association |
+| `--af-mode` | `continuous` | Camera Module 3 autofocus: `continuous`, `auto`, or `manual` |
+| `--af-range` | `full` | Autofocus range: `full`, `macro` (close-up), or `normal` |
+| `--lens-position` | `0.0` | Manual focus in diopters (`1/m`, e.g. `10.0` ≈ 10 cm) when `--af-mode manual` |
 | `--trace-min-step` | `0.75` | Min movement (px) before recording a new trail point |
 | `--no-labels` | off | Hide `#ID` and coordinate text on the video overlay |
 | `--log-interval` | `1.0` | Seconds between console summary lines (`0` disables) |
@@ -108,6 +111,7 @@ journalctl -u bittracker -f
 - `GET /api/trace.csv` — Download CSV (`track_id,time_s,x_px,y_px,diameter_px`)
 - `POST /api/clear-trace` — Clear drawn trails and trace history
 - `POST /api/reset-tracks` — Reset active track IDs while keeping already-drawn trails
+- `POST /api/autofocus` — Trigger an immediate autofocus scan (Camera Module 3)
 - `GET /api/health` — Health check
 
 ## Unit Tests

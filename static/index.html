@@ -367,6 +367,11 @@
         </div>
 
         <div class="field">
+          <label for="c-max-jump">Jump</label>
+          <input id="c-max-jump" type="number" min="10" max="1500" step="10" style="width:60px;" />
+        </div>
+
+        <div class="field">
           <label for="c-scale">Scale</label>
           <select id="c-scale">
             <option value="1">1.0×</option>
@@ -374,6 +379,34 @@
             <option value="0.5">0.5×</option>
           </select>
         </div>
+
+        <div class="divider"></div>
+
+        <div class="field">
+          <label for="c-af-mode">AF</label>
+          <select id="c-af-mode">
+            <option value="continuous">Cont</option>
+            <option value="auto">Auto</option>
+            <option value="manual">Manual</option>
+          </select>
+        </div>
+
+        <div id="wrap-af-range" class="field">
+          <label for="c-af-range">Range</label>
+          <select id="c-af-range">
+            <option value="full">Full</option>
+            <option value="macro">Macro</option>
+            <option value="normal">Normal</option>
+          </select>
+        </div>
+
+        <div id="wrap-lens" class="field" style="display:none;">
+          <label for="c-lens">Lens</label>
+          <input id="c-lens" type="range" min="0" max="15" step="0.25" />
+          <span id="v-lens" class="val">0.0</span>
+        </div>
+
+        <button id="btn-refocus" type="button">Refocus</button>
 
         <div class="divider"></div>
 
@@ -414,16 +447,23 @@
         max_diameter: el("c-max-d"),
         min_circularity: el("c-circ"),
         max_targets: el("c-max-targets"),
+        max_jump_px: el("c-max-jump"),
         detect_scale: el("c-scale"),
+        af_mode: el("c-af-mode"),
+        af_range: el("c-af-range"),
+        lens_position: el("c-lens"),
         show_trace: el("c-show-trace"),
         show_labels: el("c-show-labels"),
       };
 
       const wrapAdaptive = el("wrap-adaptive");
       const wrapFixed = el("wrap-fixed");
+      const wrapAfRange = el("wrap-af-range");
+      const wrapLens = el("wrap-lens");
       const valAdaptive = el("v-adaptive-c");
       const valFixed = el("v-fixed-thresh");
       const valCirc = el("v-circ");
+      const valLens = el("v-lens");
 
       let retryTimer = null;
 
@@ -486,6 +526,12 @@
         wrapFixed.style.display = isFixed ? "flex" : "none";
       }
 
+      function syncFocusVisibility() {
+        const isManual = inputs.af_mode.value === "manual";
+        wrapAfRange.style.display = isManual ? "none" : "flex";
+        wrapLens.style.display = isManual ? "flex" : "none";
+      }
+
       function applyConfigToUI(cfg) {
         if (!cfg) return;
         inputs.polarity.value = cfg.polarity;
@@ -499,10 +545,16 @@
         inputs.min_circularity.value = cfg.min_circularity;
         valCirc.textContent = Number(cfg.min_circularity).toFixed(2);
         inputs.max_targets.value = cfg.max_targets;
+        inputs.max_jump_px.value = cfg.max_jump_px;
         inputs.detect_scale.value = String(cfg.detect_scale);
+        inputs.af_mode.value = cfg.af_mode || "continuous";
+        inputs.af_range.value = cfg.af_range || "full";
+        inputs.lens_position.value = cfg.lens_position ?? 0;
+        valLens.textContent = Number(cfg.lens_position ?? 0).toFixed(1);
         inputs.show_trace.checked = Boolean(cfg.show_trace);
         inputs.show_labels.checked = Boolean(cfg.show_labels);
         syncThreshVisibility();
+        syncFocusVisibility();
       }
 
       async function postJSON(url, body) {
@@ -555,7 +607,16 @@
       inputs.min_circularity.addEventListener("change", () => patchConfig({ min_circularity: Number(inputs.min_circularity.value) }));
 
       inputs.max_targets.addEventListener("change", () => patchConfig({ max_targets: Number(inputs.max_targets.value) }));
+      inputs.max_jump_px.addEventListener("change", () => patchConfig({ max_jump_px: Number(inputs.max_jump_px.value) }));
       inputs.detect_scale.addEventListener("change", () => patchConfig({ detect_scale: Number(inputs.detect_scale.value) }));
+      inputs.af_mode.addEventListener("change", () => {
+        syncFocusVisibility();
+        patchConfig({ af_mode: inputs.af_mode.value });
+      });
+      inputs.af_range.addEventListener("change", () => patchConfig({ af_range: inputs.af_range.value }));
+      inputs.lens_position.addEventListener("input", () => { valLens.textContent = Number(inputs.lens_position.value).toFixed(1); });
+      inputs.lens_position.addEventListener("change", () => patchConfig({ lens_position: Number(inputs.lens_position.value) }));
+      el("btn-refocus").addEventListener("click", () => postJSON("/api/autofocus"));
       inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
       inputs.show_labels.addEventListener("change", () => patchConfig({ show_labels: inputs.show_labels.checked }));
 

@@ -66,6 +66,9 @@ class TrackerEngine:
             fps=cfg.fps,
             flip_h=cfg.flip_h,
             flip_v=cfg.flip_v,
+            af_mode=cfg.af_mode,
+            af_range=cfg.af_range,
+            lens_position=cfg.lens_position,
         )
         self._camera_name = self._camera.name
         self._tracker = MultiTargetTracker(max_trace_points=cfg.max_trace_points)
@@ -136,6 +139,17 @@ class TrackerEngine:
         if self._tracker is not None:
             self._tracker.reset_tracks()
             log.info("Active tracks reset (IDs restarted; drawn trails preserved).")
+
+    def apply_focus(self) -> bool:
+        if self._camera is None:
+            return False
+        cfg = self.live_config.snapshot()
+        return self._camera.set_focus(cfg.af_mode, cfg.af_range, cfg.lens_position)
+
+    def trigger_autofocus(self) -> bool:
+        if self._camera is None:
+            return False
+        return self._camera.trigger_autofocus()
 
     def _run_loop(self) -> None:
         import cv2  # type: ignore
@@ -259,6 +273,7 @@ class TrackerEngine:
                 "frame_width": self._frame_width,
                 "frame_height": self._frame_height,
                 "camera": self._camera_name,
+                "has_autofocus": bool(camera.has_autofocus),
                 "stream_clients": clients,
                 "uptime_s": round(ts - self._start_ts, 1),
                 "frames": frames,

@@ -54,6 +54,9 @@ class TestConfig(unittest.TestCase):
             detect_scale=0.1,
             max_targets=500,
             polarity="invalid",
+            af_mode="invalid",
+            af_range="invalid",
+            lens_position=99.0,
         ).clamped()
         self.assertEqual(cfg.port, 65535)
         self.assertEqual(cfg.adaptive_block_size % 2, 1)
@@ -62,13 +65,30 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.detect_scale, 0.25)
         self.assertEqual(cfg.max_targets, 64)
         self.assertEqual(cfg.polarity, "bright")
+        self.assertEqual(cfg.af_mode, "continuous")
+        self.assertEqual(cfg.af_range, "full")
+        self.assertEqual(cfg.lens_position, 15.0)
+        self.assertEqual(TrackerConfig().max_jump_px, 150.0)
 
     def test_live_config_update_ignores_unknown_keys(self) -> None:
         live = LiveConfig(TrackerConfig())
-        updated = live.update({"polarity": "dark", "port": 1234, "max_targets": 8, "detect_scale": 0.5})
+        updated = live.update(
+            {
+                "polarity": "dark",
+                "port": 1234,
+                "max_targets": 8,
+                "detect_scale": 0.5,
+                "af_mode": "manual",
+                "af_range": "macro",
+                "lens_position": 4.5,
+            }
+        )
         self.assertEqual(updated.polarity, "dark")
         self.assertEqual(updated.max_targets, 8)
         self.assertEqual(updated.detect_scale, 0.5)
+        self.assertEqual(updated.af_mode, "manual")
+        self.assertEqual(updated.af_range, "macro")
+        self.assertEqual(updated.lens_position, 4.5)
         self.assertEqual(updated.port, 8080)
 
 
@@ -192,6 +212,8 @@ class _DummyEngine:
         self.clear_calls = 0
         self.last_reset_tracks = None
         self.reset_calls = 0
+        self.apply_focus_calls = 0
+        self.trigger_af_calls = 0
 
     def is_stopped(self) -> bool:
         return True
@@ -222,6 +244,14 @@ class _DummyEngine:
     def reset_tracks(self):
         self.reset_calls += 1
 
+    def apply_focus(self):
+        self.apply_focus_calls += 1
+        return True
+
+    def trigger_autofocus(self):
+        self.trigger_af_calls += 1
+        return True
+
 
 class TestHTTPServer(unittest.TestCase):
     def test_page_load_clears_trails_and_serves_offline_ui(self) -> None:
@@ -251,7 +281,7 @@ class TestHTTPServer(unittest.TestCase):
 
             req = Request(
                 f"http://127.0.0.1:{port}/api/config",
-                data=json.dumps({"polarity": "dark", "max_targets": 12}).encode("utf-8"),
+                data=json.dumps({"polarity": "dark", "max_targets": 12, "af_range": "macro"}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
@@ -259,6 +289,12 @@ class TestHTTPServer(unittest.TestCase):
                 updated = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(updated["polarity"], "dark")
                 self.assertEqual(updated["max_targets"], 12)
+                self.assertEqual(updated["af_range"], "macro")
+            self.assertEqual(engine.apply_focus_calls, 1)
+
+            with urlopen(Request(f"http://127.0.0.1:{port}/api/autofocus", method="POST")) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(engine.trigger_af_calls, 1)
 
             with urlopen(Request(f"http://127.0.0.1:{port}/api/clear-trace", method="POST")) as resp:
                 self.assertEqual(resp.status, 200)

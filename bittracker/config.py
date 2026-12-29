@@ -10,6 +10,8 @@ from typing import Any
 VALID_POLARITIES = ("bright", "dark", "auto")
 VALID_THRESH_MODES = ("adaptive", "fixed")
 VALID_SOURCES = ("auto", "picamera", "v4l2", "video", "synthetic")
+VALID_AF_MODES = ("continuous", "auto", "manual")
+VALID_AF_RANGES = ("full", "macro", "normal")
 
 
 @dataclass
@@ -28,6 +30,11 @@ class TrackerConfig:
     jpeg_quality: int = 75
     flip_h: bool = False
     flip_v: bool = False
+
+    # Autofocus (Raspberry Pi Camera Module 3 / IMX708 via Picamera2)
+    af_mode: str = "continuous"  # continuous | auto | manual
+    af_range: str = "full"  # full | macro | normal
+    lens_position: float = 0.0  # diopters (1 / meters), used when af_mode == "manual"
 
     # Detection (tuned for ~10x10px circular targets whose size may vary)
     polarity: str = "bright"  # bright | dark | auto
@@ -51,7 +58,7 @@ class TrackerConfig:
     max_targets: int = 16
     min_confirm_frames: int = 2  # consecutive hits before confirming a new target & drawing trail
     max_miss_frames: int = 6  # predict briefly through occlusions before closing an active track
-    max_jump_px: float = 65.0  # association distance gate around predicted position
+    max_jump_px: float = 150.0  # association distance gate around predicted position
     process_noise: float = 140.0  # Kalman acceleration variance
     measurement_noise: float = 1.5  # Kalman measurement variance (px^2)
 
@@ -82,6 +89,11 @@ class TrackerConfig:
             c.polarity = "bright"
         if c.thresh_mode not in VALID_THRESH_MODES:
             c.thresh_mode = "adaptive"
+        if c.af_mode not in VALID_AF_MODES:
+            c.af_mode = "continuous"
+        if c.af_range not in VALID_AF_RANGES:
+            c.af_range = "full"
+        c.lens_position = max(0.0, min(15.0, float(c.lens_position)))
 
         block = max(5, min(151, int(c.adaptive_block_size)))
         c.adaptive_block_size = block if block % 2 == 1 else block + 1
@@ -108,7 +120,7 @@ class TrackerConfig:
         c.max_targets = max(1, min(64, int(c.max_targets)))
         c.min_confirm_frames = max(1, min(15, int(c.min_confirm_frames)))
         c.max_miss_frames = max(1, min(60, int(c.max_miss_frames)))
-        c.max_jump_px = max(10.0, min(1000.0, float(c.max_jump_px)))
+        c.max_jump_px = max(10.0, min(1500.0, float(c.max_jump_px)))
         c.process_noise = max(1.0, min(5000.0, float(c.process_noise)))
         c.measurement_noise = max(0.05, min(100.0, float(c.measurement_noise)))
 
@@ -150,6 +162,9 @@ LIVE_CONFIG_KEYS = {
     "show_labels",
     "stream_fps",
     "jpeg_quality",
+    "af_mode",
+    "af_range",
+    "lens_position",
 }
 
 

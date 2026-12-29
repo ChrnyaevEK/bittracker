@@ -161,19 +161,28 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"ok": True})
             return
 
+        if path == "/api/autofocus":
+            ok = self.engine.trigger_autofocus()
+            self._send_json(HTTPStatus.OK, {"ok": ok})
+            return
+
         if path == "/api/config":
             try:
                 body = self._read_json_body()
                 updated = self.engine.live_config.update(body)
+                if any(k in body for k in ("af_mode", "af_range", "lens_position")):
+                    self.engine.apply_focus()
                 log.info(
-                    "Updated config: polarity=%s thresh=%s d=%.0f..%.0fpx circ=%.2f max_targets=%d scale=%.2f",
+                    "Updated config: polarity=%s thresh=%s d=%.0f..%.0fpx circ=%.2f max_targets=%d jump=%.0f af=%s/%s",
                     updated.polarity,
                     updated.thresh_mode,
                     updated.min_diameter,
                     updated.max_diameter,
                     updated.min_circularity,
                     updated.max_targets,
-                    updated.detect_scale,
+                    updated.max_jump_px,
+                    updated.af_mode,
+                    updated.af_range,
                 )
                 self._send_json(HTTPStatus.OK, updated.to_public_dict())
             except Exception as exc:

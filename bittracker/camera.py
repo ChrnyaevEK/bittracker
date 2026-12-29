@@ -14,9 +14,16 @@ class BaseCamera:
     """Common interface returning (gray_frame, color_frame_or_none, timestamp)."""
 
     name: str = "base"
+    has_autofocus: bool = False
 
     def read(self) -> Tuple[Optional[object], Optional[object], float]:
         raise NotImplementedError
+
+    def set_focus(self, af_mode: str, af_range: str, lens_position: float = 0.0) -> bool:
+        return False
+
+    def trigger_autofocus(self) -> bool:
+        return False
 
     def close(self) -> None:
         pass
@@ -27,12 +34,23 @@ class Picamera2Backend(BaseCamera):
 
     name = "picamera2"
 
-    def __init__(self, width: int, height: int, fps: int, flip_h: bool, flip_v: bool) -> None:
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        fps: int,
+        flip_h: bool,
+        flip_v: bool,
+        af_mode: str = "continuous",
+        af_range: str = "full",
+        lens_position: float = 0.0,
+    ) -> None:
         from picamera2 import Picamera2  # type: ignore
         import libcamera  # type: ignore
         import numpy as np  # type: ignore
 
         self._np = np
+        self._libcamera = libcamera
         self._picam2 = Picamera2()
         self._width = int(width)
         self._height = int(height)
@@ -51,14 +69,77 @@ class Picamera2Backend(BaseCamera):
         )
         self._picam2.configure(config)
         self._picam2.start()
-        # Allow auto-exposure a brief moment to settle
+
+        # Enable motorized autofocus when supported (e.g. Raspberry Pi Camera Module 3 / IMX708).
+        cam_controls = getattr(self._picam2, "camera_controls", {}) or {}
+        self.has_autofocus = "AfMode" in cam_controls
+        if self.has_autofocus:
+            self.set_focus(af_mode, af_range, lens_position)
+        else:
+            log.info("Camera does not advertise AfMode control (fixed-focus lens).")
+
+        # Allow auto-exposure / initial autofocus a brief moment to settle
         time.sleep(0.25)
         log.info(
-            "Opened Picamera2 CSI camera: %dx%d @ %dfps (YUV420 Y-plane)",
+            "Opened Picamera2 CSI camera: %dx%d @ %dfps (YUV420 Y-plane, autofocus=%s)",
             self._width,
             self._height,
             fps,
+            f"{af_mode}/{af_range}" if self.has_autofocus else "n/a",
         )
+
+    def set_focus(self, af_mode: str, af_range: str, lens_position: float = 0.0) -> bool:
+        if not self.has_autofocus:
+            return False
+        controls = self._libcamera.controls
+        mode_map = {
+            "continuous": controls.AfModeEnum.Continuous,
+            "auto": controls.AfModeEnum.Auto,
+            "manual": controls.AfModeEnum.Manual,
+        }
+        range_map = {
+            "full": controls.AfRangeEnum.Full,
+            "macro": controls.AfRangeEnum.Macro,
+            "normal": controls.AfRangeEnum.Normal,
+        }
+        mode = (af_mode or "continuous").lower()
+        rng = (af_range or "full").lower()
+
+        ctrl: dict[str, object] = {
+            "AfMode": mode_map.get(mode, controls.AfModeEnum.Continuous),
+        }
+        if mode == "manual":
+            ctrl["LensPosition"] = max(0.0, min(15.0, float(lens_position)))
+        else:
+            ctrl["AfRange"] = range_map.get(rng, controls.AfRangeEnum.Full)
+            if hasattr(controls, "AfSpeedEnum"):
+                ctrl["AfSpeed"] = controls.AfSpeedEnum.Fast
+            if mode == "auto" and hasattr(controls, "AfTriggerEnum"):
+                ctrl["AfTrigger"] = controls.AfTriggerEnum.Start
+
+        try:
+            self._picam2.set_controls(ctrl)
+            if mode == "manual":
+                log.info("Focus set: mode=manual, lens_position=%.2f diopters", ctrl["LensPosition"])
+            else:
+                log.info("Autofocus set: mode=%s, range=%s, speed=fast", mode, rng)
+            return True
+        except Exception as exc:
+            log.warning("Failed to apply focus controls (%s): %s", ctrl, exc)
+            return False
+
+    def trigger_autofocus(self) -> bool:
+        if not self.has_autofocus:
+            return False
+        controls = self._libcamera.controls
+        try:
+            if hasattr(controls, "AfTriggerEnum"):
+                self._picam2.set_controls({"AfTrigger": controls.AfTriggerEnum.Start})
+                log.info("Triggered autofocus cycle.")
+                return True
+        except Exception as exc:
+            log.warning("Failed to trigger autofocus: %s", exc)
+        return False
 
     def read(self) -> Tuple[Optional[object], Optional[object], float]:
         yuv = self._picam2.capture_array("main")
@@ -256,6 +337,9 @@ def open_camera(
     fps: int,
     flip_h: bool = False,
     flip_v: bool = False,
+    af_mode: str = "continuous",
+    af_range: str = "full",
+    lens_position: float = 0.0,
 ) -> BaseCamera:
     """Open the configured camera backend with auto-detection for Raspberry Pi."""
     mode = (source or "auto").strip().lower()
@@ -267,14 +351,14 @@ def open_camera(
         return OpenCVCameraBackend(device, width, height, fps, flip_h, flip_v, is_file=True)
 
     if mode == "picamera":
-        return Picamera2Backend(width, height, fps, flip_h, flip_v)
+        return Picamera2Backend(width, height, fps, flip_h, flip_v, af_mode, af_range, lens_position)
 
     if mode == "v4l2":
         return OpenCVCameraBackend(device, width, height, fps, flip_h, flip_v, is_file=False)
 
     # Auto mode: prefer native Picamera2 on Raspberry Pi, then fall back to USB V4L2.
     try:
-        return Picamera2Backend(width, height, fps, flip_h, flip_v)
+        return Picamera2Backend(width, height, fps, flip_h, flip_v, af_mode, af_range, lens_position)
     except ImportError:
         log.info("Picamera2 not installed — trying V4L2 camera (%s)", device)
     except Exception as exc:

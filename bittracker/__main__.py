@@ -12,7 +12,14 @@ import sys
 import threading
 
 from . import __version__
-from .config import TrackerConfig, VALID_POLARITIES, VALID_SOURCES, VALID_THRESH_MODES
+from .config import (
+    TrackerConfig,
+    VALID_AF_MODES,
+    VALID_AF_RANGES,
+    VALID_POLARITIES,
+    VALID_SOURCES,
+    VALID_THRESH_MODES,
+)
 from .engine import TrackerEngine
 from .server import create_server
 
@@ -71,6 +78,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--jpeg-quality", type=int, default=int(os.getenv("BITTRACKER_JPEG_QUALITY", "75")), help="MJPEG quality 25..95 (default: 75)")
     p.add_argument("--flip-h", action="store_true", default=os.getenv("BITTRACKER_FLIP_H", "0") == "1", help="Mirror camera horizontally")
     p.add_argument("--flip-v", action="store_true", default=os.getenv("BITTRACKER_FLIP_V", "0") == "1", help="Flip camera vertically")
+    p.add_argument(
+        "--af-mode",
+        choices=VALID_AF_MODES,
+        default=os.getenv("BITTRACKER_AF_MODE", "continuous"),
+        help="Camera Module 3 autofocus mode (default: continuous)",
+    )
+    p.add_argument(
+        "--af-range",
+        choices=VALID_AF_RANGES,
+        default=os.getenv("BITTRACKER_AF_RANGE", "full"),
+        help="Autofocus search range: full, macro, or normal (default: full)",
+    )
+    p.add_argument(
+        "--lens-position",
+        type=float,
+        default=float(os.getenv("BITTRACKER_LENS_POSITION", "0.0")),
+        help="Manual focus in diopters 0..15 (1/meters), used when --af-mode manual (default: 0.0)",
+    )
 
     # Detection
     p.add_argument(
@@ -98,7 +123,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-targets", type=int, default=int(os.getenv("BITTRACKER_MAX_TARGETS", "16")), help="Maximum simultaneous targets (default: 16)")
     p.add_argument("--min-confirm", type=int, default=int(os.getenv("BITTRACKER_MIN_CONFIRM_FRAMES", "2")), help="Consecutive hits to confirm a new track (default: 2)")
     p.add_argument("--max-miss", type=int, default=int(os.getenv("BITTRACKER_MAX_MISS_FRAMES", "6")), help="Missed frames to keep predicting before closing a track (default: 6)")
-    p.add_argument("--max-jump", type=float, default=float(os.getenv("BITTRACKER_MAX_JUMP_PX", "65")), help="Max px jump between frames for association (default: 65)")
+    p.add_argument("--max-jump", type=float, default=float(os.getenv("BITTRACKER_MAX_JUMP_PX", "150")), help="Max px jump between frames for association (default: 150)")
     p.add_argument("--trace-min-step", type=float, default=float(os.getenv("BITTRACKER_TRACE_MIN_STEP_PX", "0.75")), help="Min px move before adding a new trace point (default: 0.75)")
     p.add_argument("--no-labels", action="store_true", help="Hide #ID/coordinate labels next to targets")
 
@@ -132,6 +157,9 @@ def main(argv: list[str] | None = None) -> int:
         jpeg_quality=args.jpeg_quality,
         flip_h=args.flip_h,
         flip_v=args.flip_v,
+        af_mode=args.af_mode,
+        af_range=args.af_range,
+        lens_position=args.lens_position,
         polarity=args.polarity,
         thresh_mode=args.thresh_mode,
         adaptive_c=args.adaptive_c,
