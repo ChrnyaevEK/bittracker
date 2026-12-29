@@ -78,6 +78,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--jpeg-quality", type=int, default=int(os.getenv("BITTRACKER_JPEG_QUALITY", "75")), help="MJPEG quality 25..95 (default: 75)")
     p.add_argument("--flip-h", action="store_true", default=os.getenv("BITTRACKER_FLIP_H", "0") == "1", help="Mirror camera horizontally")
     p.add_argument("--flip-v", action="store_true", default=os.getenv("BITTRACKER_FLIP_V", "0") == "1", help="Flip camera vertically")
+    p.add_argument("--zoom", type=float, default=float(os.getenv("BITTRACKER_ZOOM", "1.0")), help="Digital zoom / crop factor 1.0..8.0 (cuts area to boost FPS, default: 1.0)")
+    p.add_argument("--pan-x", type=float, default=float(os.getenv("BITTRACKER_PAN_X", "0.5")), help="Horizontal crop center 0.0..1.0 (default: 0.5)")
+    p.add_argument("--pan-y", type=float, default=float(os.getenv("BITTRACKER_PAN_Y", "0.5")), help="Vertical crop center 0.0..1.0 (default: 0.5)")
     p.add_argument(
         "--af-mode",
         choices=VALID_AF_MODES,
@@ -161,6 +164,9 @@ def main(argv: list[str] | None = None) -> int:
         jpeg_quality=args.jpeg_quality,
         flip_h=args.flip_h,
         flip_v=args.flip_v,
+        zoom=args.zoom,
+        pan_x=args.pan_x,
+        pan_y=args.pan_y,
         af_mode=args.af_mode,
         af_range=args.af_range,
         lens_position=args.lens_position,

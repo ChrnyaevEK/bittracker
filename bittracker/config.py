@@ -31,6 +31,11 @@ class TrackerConfig:
     flip_h: bool = False
     flip_v: bool = False
 
+    # Digital zoom / ROI crop (cuts visible area before CV + JPEG encoding to boost FPS)
+    zoom: float = 1.0  # 1.0 (full frame) .. 8.0
+    pan_x: float = 0.5  # 0.0 (left) .. 1.0 (right)
+    pan_y: float = 0.5  # 0.0 (top) .. 1.0 (bottom)
+
     # Autofocus (Raspberry Pi Camera Module 3 / IMX708 via Picamera2)
     af_mode: str = "continuous"  # continuous | auto | manual
     af_range: str = "full"  # full | macro | normal
@@ -85,6 +90,9 @@ class TrackerConfig:
         c.fps = max(1, min(120, int(c.fps)))
         c.stream_fps = max(1, min(60, int(c.stream_fps)))
         c.jpeg_quality = max(25, min(95, int(c.jpeg_quality)))
+        c.zoom = max(1.0, min(8.0, float(c.zoom)))
+        c.pan_x = max(0.0, min(1.0, float(c.pan_x)))
+        c.pan_y = max(0.0, min(1.0, float(c.pan_y)))
 
         if c.source not in VALID_SOURCES:
             c.source = "auto"
@@ -169,10 +177,39 @@ LIVE_CONFIG_KEYS = {
     "show_labels",
     "stream_fps",
     "jpeg_quality",
+    "zoom",
+    "pan_x",
+    "pan_y",
     "af_mode",
     "af_range",
     "lens_position",
 }
+
+
+def compute_crop_rect(
+    frame_w: int,
+    frame_h: int,
+    zoom: float,
+    pan_x: float = 0.5,
+    pan_y: float = 0.5,
+) -> tuple[int, int, int, int]:
+    """Compute an even-sized (x1, y1, x2, y2) crop rectangle inside (frame_w, frame_h)."""
+    z = max(1.0, min(8.0, float(zoom)))
+    if z <= 1.001:
+        return (0, 0, int(frame_w), int(frame_h))
+
+    crop_w = max(64, min(int(frame_w), int(round(frame_w / z))))
+    crop_h = max(48, min(int(frame_h), int(round(frame_h / z))))
+    if crop_w > 64 and crop_w % 2 == 1:
+        crop_w -= 1
+    if crop_h > 48 and crop_h % 2 == 1:
+        crop_h -= 1
+
+    max_x = max(0, int(frame_w) - crop_w)
+    max_y = max(0, int(frame_h) - crop_h)
+    x1 = int(round(max_x * max(0.0, min(1.0, float(pan_x)))))
+    y1 = int(round(max_y * max(0.0, min(1.0, float(pan_y)))))
+    return (x1, y1, x1 + crop_w, y1 + crop_h)
 
 
 class LiveConfig:

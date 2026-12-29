@@ -73,6 +73,8 @@ Pass flags to `./start.sh` or copy `config.env.example` to `config.env`:
 | `--width` / `--height` | `640` / `480` | Capture resolution |
 | `--fps` | `30` | Target camera capture FPS |
 | `--stream-fps` | `20` | Max MJPEG browser preview FPS |
+| `--zoom` | `1.0` | Crop zoom (`1.0..8.0`) — cuts visible area before CV & JPEG encoding to boost FPS |
+| `--pan-x` / `--pan-y` | `0.5` / `0.5` | Normalized crop center (`0.0..1.0`) when `--zoom > 1.0` |
 | `--polarity` | `bright` | `bright`, `dark`, or `auto` |
 | `--thresh-mode` | `adaptive` | `adaptive` (robust to uneven light) or `fixed` |
 | `--adaptive-c` | `18` | Sensitivity offset for adaptive threshold |

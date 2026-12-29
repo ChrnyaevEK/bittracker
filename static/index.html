@@ -16,7 +16,6 @@
     .row { display: flex; justify-content: space-between; align-items: center; margin: 4px 0; gap: 6px; }
     .row input[type="number"], .row select { width: 100px; }
     .row input[type="range"] { width: 110px; }
-    #targets-list { margin: 0; padding-left: 16px; }
     .actions { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
     @media (max-width: 760px) {
       .layout { flex-direction: column; height: auto; min-height: 100vh; }
@@ -51,8 +50,22 @@
       </fieldset>
 
       <fieldset>
-        <legend>Targets</legend>
-        <ul id="targets-list"><li>None</li></ul>
+        <legend>Zoom / Crop</legend>
+        <div class="row">
+          <label for="c-zoom">Zoom (<span id="v-zoom">1.00x</span>)</label>
+          <input id="c-zoom" type="range" min="1" max="8" step="0.25" />
+        </div>
+        <div class="row">
+          <label for="c-pan-x">Pan X (<span id="v-pan-x">50%</span>)</label>
+          <input id="c-pan-x" type="range" min="0" max="100" step="1" />
+        </div>
+        <div class="row">
+          <label for="c-pan-y">Pan Y (<span id="v-pan-y">50%</span>)</label>
+          <input id="c-pan-y" type="range" min="0" max="100" step="1" />
+        </div>
+        <div class="actions" style="margin-top:6px; margin-bottom:0;">
+          <button id="btn-zoom-reset" type="button">Reset</button>
+        </div>
       </fieldset>
 
       <fieldset>
@@ -101,6 +114,10 @@
           <input id="c-circ" type="range" min="0" max="0.95" step="0.05" />
         </div>
         <div class="row">
+          <label for="c-min-contrast">Min contrast</label>
+          <input id="c-min-contrast" type="number" min="0" max="200" step="1" />
+        </div>
+        <div class="row">
           <label for="c-scale">Scale</label>
           <select id="c-scale">
             <option value="1">1.0x</option>
@@ -115,6 +132,14 @@
         <div class="row">
           <label for="c-max-targets">Max targets</label>
           <input id="c-max-targets" type="number" min="1" max="64" step="1" />
+        </div>
+        <div class="row">
+          <label for="c-min-confirm">Confirm frames</label>
+          <input id="c-min-confirm" type="number" min="1" max="15" step="1" />
+        </div>
+        <div class="row">
+          <label for="c-max-miss">Max miss</label>
+          <input id="c-max-miss" type="number" min="1" max="60" step="1" />
         </div>
         <div class="row">
           <label for="c-max-jump">Jump (px)</label>
@@ -132,6 +157,18 @@
         <div><label><input id="c-shape" type="checkbox" /> Shape filter</label></div>
         <div><label><input id="c-show-trace" type="checkbox" /> Show trails</label></div>
         <div><label><input id="c-show-labels" type="checkbox" /> Show labels</label></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Stream</legend>
+        <div class="row">
+          <label for="c-stream-fps">Stream FPS</label>
+          <input id="c-stream-fps" type="number" min="1" max="60" step="1" />
+        </div>
+        <div class="row">
+          <label for="c-jpeg-quality">JPEG (<span id="v-jpeg">75</span>)</label>
+          <input id="c-jpeg-quality" type="range" min="25" max="95" step="1" />
+        </div>
       </fieldset>
 
       <fieldset>
@@ -177,7 +214,6 @@
       const streamImg = el("stream");
       const streamFallback = el("stream-fallback");
       const stateText = el("state-text");
-      const targetsList = el("targets-list");
       const btnFocusLock = el("btn-focus-lock");
       let focusLocked = false;
       let retryTimer = null;
@@ -194,6 +230,9 @@
       };
 
       const inputs = {
+        zoom: el("c-zoom"),
+        pan_x: el("c-pan-x"),
+        pan_y: el("c-pan-y"),
         polarity: el("c-polarity"),
         thresh_mode: el("c-thresh-mode"),
         adaptive_c: el("c-adaptive-c"),
@@ -202,8 +241,11 @@
         min_diameter: el("c-min-d"),
         max_diameter: el("c-max-d"),
         min_circularity: el("c-circ"),
+        min_contrast: el("c-min-contrast"),
         detect_scale: el("c-scale"),
         max_targets: el("c-max-targets"),
+        min_confirm_frames: el("c-min-confirm"),
+        max_miss_frames: el("c-max-miss"),
         max_jump_px: el("c-max-jump"),
         trace_width: el("c-trace-width"),
         trace_min_step_px: el("c-trace-step"),
@@ -211,6 +253,8 @@
         shape_filter: el("c-shape"),
         show_trace: el("c-show-trace"),
         show_labels: el("c-show-labels"),
+        stream_fps: el("c-stream-fps"),
+        jpeg_quality: el("c-jpeg-quality"),
         af_mode: el("c-af-mode"),
         af_range: el("c-af-range"),
         lens_position: el("c-lens"),
@@ -221,9 +265,13 @@
       const wrapAfRange = el("wrap-af-range");
       const wrapLens = el("wrap-lens");
       const wrapLensVal = el("wrap-lens-val");
+      const valZoom = el("v-zoom");
+      const valPanX = el("v-pan-x");
+      const valPanY = el("v-pan-y");
       const valAdaptive = el("v-adaptive-c");
       const valFixed = el("v-fixed-thresh");
       const valCirc = el("v-circ");
+      const valJpeg = el("v-jpeg");
       const valLens = el("v-lens");
 
       function scheduleStreamRetry() {
@@ -249,21 +297,6 @@
         btnFocusLock.textContent = focusLocked ? "Unlock AF" : "Lock Focus";
       }
 
-      function renderTargets(targets) {
-        targetsList.textContent = "";
-        if (!Array.isArray(targets) || targets.length === 0) {
-          const li = document.createElement("li");
-          li.textContent = "None";
-          targetsList.appendChild(li);
-          return;
-        }
-        for (const t of targets) {
-          const li = document.createElement("li");
-          li.textContent = "#" + t.id + " (" + t.x.toFixed(1) + ", " + t.y.toFixed(1) + ") d=" + t.diameter.toFixed(1) + "px";
-          targetsList.appendChild(li);
-        }
-      }
-
       function renderStatus(s) {
         if (!s || !s.state) return;
         stateText.textContent = s.state;
@@ -272,7 +305,12 @@
         metrics.fps.textContent = s.fps !== undefined ? s.fps.toFixed(1) : "--";
         metrics.cv.textContent = s.process_ms !== undefined ? s.process_ms.toFixed(2) + " ms" : "-- ms";
         metrics.trace.textContent = String(s.trace_count ?? 0);
-        metrics.cam.textContent = s.frame_width ? (s.frame_width + "x" + s.frame_height) : "--";
+        if (s.frame_width) {
+          const cropped = s.sensor_width && s.sensor_width > s.frame_width;
+          metrics.cam.textContent = s.frame_width + "x" + s.frame_height + (cropped ? " (crop)" : "");
+        } else {
+          metrics.cam.textContent = "--";
+        }
 
         if (s.has_autofocus) {
           metrics.focusWrap.style.display = "flex";
@@ -284,7 +322,6 @@
         } else {
           metrics.focusWrap.style.display = "none";
         }
-        renderTargets(s.targets);
       }
 
       function syncThreshVisibility() {
@@ -301,8 +338,23 @@
         syncFocusLockButton(isManual);
       }
 
+      function syncZoomControls() {
+        const z = Number(inputs.zoom.value || 1);
+        const canPan = z > 1.01;
+        valZoom.textContent = z.toFixed(2) + "x";
+        valPanX.textContent = Math.round(Number(inputs.pan_x.value)) + "%";
+        valPanY.textContent = Math.round(Number(inputs.pan_y.value)) + "%";
+        inputs.pan_x.disabled = !canPan;
+        inputs.pan_y.disabled = !canPan;
+      }
+
       function applyConfigToUI(cfg) {
         if (!cfg) return;
+        inputs.zoom.value = cfg.zoom ?? 1;
+        inputs.pan_x.value = Math.round((cfg.pan_x ?? 0.5) * 100);
+        inputs.pan_y.value = Math.round((cfg.pan_y ?? 0.5) * 100);
+        syncZoomControls();
+
         inputs.polarity.value = cfg.polarity;
         inputs.thresh_mode.value = cfg.thresh_mode;
         inputs.adaptive_c.value = cfg.adaptive_c;
@@ -314,8 +366,11 @@
         inputs.max_diameter.value = cfg.max_diameter;
         inputs.min_circularity.value = cfg.min_circularity;
         valCirc.textContent = Number(cfg.min_circularity).toFixed(2);
+        inputs.min_contrast.value = cfg.min_contrast ?? 12;
         inputs.detect_scale.value = String(cfg.detect_scale);
         inputs.max_targets.value = cfg.max_targets;
+        inputs.min_confirm_frames.value = cfg.min_confirm_frames ?? 2;
+        inputs.max_miss_frames.value = cfg.max_miss_frames ?? 6;
         inputs.max_jump_px.value = cfg.max_jump_px;
         inputs.trace_width.value = cfg.trace_width ?? 2;
         inputs.trace_min_step_px.value = cfg.trace_min_step_px ?? 0.75;
@@ -323,6 +378,9 @@
         inputs.shape_filter.checked = cfg.shape_filter !== false;
         inputs.show_trace.checked = Boolean(cfg.show_trace);
         inputs.show_labels.checked = Boolean(cfg.show_labels);
+        inputs.stream_fps.value = cfg.stream_fps ?? 20;
+        inputs.jpeg_quality.value = cfg.jpeg_quality ?? 75;
+        valJpeg.textContent = String(cfg.jpeg_quality ?? 75);
         inputs.af_mode.value = cfg.af_mode || "continuous";
         inputs.af_range.value = cfg.af_range || "full";
         inputs.lens_position.value = cfg.lens_position ?? 0;
@@ -361,6 +419,14 @@
 
       el("btn-clear").addEventListener("click", () => postJSON("/api/clear-trace", { reset_tracks: true }));
 
+      inputs.zoom.addEventListener("input", syncZoomControls);
+      inputs.zoom.addEventListener("change", () => patchConfig({ zoom: Number(inputs.zoom.value) }));
+      inputs.pan_x.addEventListener("input", syncZoomControls);
+      inputs.pan_x.addEventListener("change", () => patchConfig({ pan_x: Number(inputs.pan_x.value) / 100 }));
+      inputs.pan_y.addEventListener("input", syncZoomControls);
+      inputs.pan_y.addEventListener("change", () => patchConfig({ pan_y: Number(inputs.pan_y.value) / 100 }));
+      el("btn-zoom-reset").addEventListener("click", () => patchConfig({ zoom: 1.0, pan_x: 0.5, pan_y: 0.5 }));
+
       inputs.polarity.addEventListener("change", () => patchConfig({ polarity: inputs.polarity.value }));
       inputs.thresh_mode.addEventListener("change", () => {
         syncThreshVisibility();
@@ -375,8 +441,11 @@
       inputs.max_diameter.addEventListener("change", () => patchConfig({ max_diameter: Number(inputs.max_diameter.value) }));
       inputs.min_circularity.addEventListener("input", () => { valCirc.textContent = Number(inputs.min_circularity.value).toFixed(2); });
       inputs.min_circularity.addEventListener("change", () => patchConfig({ min_circularity: Number(inputs.min_circularity.value) }));
+      inputs.min_contrast.addEventListener("change", () => patchConfig({ min_contrast: Number(inputs.min_contrast.value) }));
       inputs.detect_scale.addEventListener("change", () => patchConfig({ detect_scale: Number(inputs.detect_scale.value) }));
       inputs.max_targets.addEventListener("change", () => patchConfig({ max_targets: Number(inputs.max_targets.value) }));
+      inputs.min_confirm_frames.addEventListener("change", () => patchConfig({ min_confirm_frames: Number(inputs.min_confirm_frames.value) }));
+      inputs.max_miss_frames.addEventListener("change", () => patchConfig({ max_miss_frames: Number(inputs.max_miss_frames.value) }));
       inputs.max_jump_px.addEventListener("change", () => patchConfig({ max_jump_px: Number(inputs.max_jump_px.value) }));
       inputs.trace_width.addEventListener("change", () => patchConfig({ trace_width: Number(inputs.trace_width.value) }));
       inputs.trace_min_step_px.addEventListener("change", () => patchConfig({ trace_min_step_px: Number(inputs.trace_min_step_px.value) }));
@@ -384,6 +453,9 @@
       inputs.shape_filter.addEventListener("change", () => patchConfig({ shape_filter: inputs.shape_filter.checked }));
       inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
       inputs.show_labels.addEventListener("change", () => patchConfig({ show_labels: inputs.show_labels.checked }));
+      inputs.stream_fps.addEventListener("change", () => patchConfig({ stream_fps: Number(inputs.stream_fps.value) }));
+      inputs.jpeg_quality.addEventListener("input", () => { valJpeg.textContent = inputs.jpeg_quality.value; });
+      inputs.jpeg_quality.addEventListener("change", () => patchConfig({ jpeg_quality: Number(inputs.jpeg_quality.value) }));
       inputs.af_mode.addEventListener("change", () => {
         syncFocusVisibility();
         patchConfig({ af_mode: inputs.af_mode.value });

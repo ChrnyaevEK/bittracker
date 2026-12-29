@@ -9,7 +9,7 @@ import unittest
 from urllib.request import Request, urlopen
 
 from bittracker.association import TrackManager
-from bittracker.config import LiveConfig, TrackerConfig
+from bittracker.config import LiveConfig, TrackerConfig, compute_crop_rect
 from bittracker.kalman import Kalman2D
 from bittracker.scoring import (
     Candidate,
@@ -58,6 +58,9 @@ class TestConfig(unittest.TestCase):
             af_range="invalid",
             lens_position=99.0,
             trace_width=25,
+            zoom=99.0,
+            pan_x=-2.0,
+            pan_y=3.0,
         ).clamped()
         self.assertEqual(cfg.port, 65535)
         self.assertEqual(cfg.adaptive_block_size % 2, 1)
@@ -71,7 +74,24 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.af_range, "full")
         self.assertEqual(cfg.lens_position, 15.0)
         self.assertEqual(cfg.trace_width, 10)
+        self.assertEqual(cfg.zoom, 8.0)
+        self.assertEqual(cfg.pan_x, 0.0)
+        self.assertEqual(cfg.pan_y, 1.0)
         self.assertEqual(TrackerConfig().max_jump_px, 150.0)
+
+    def test_compute_crop_rect(self) -> None:
+        self.assertEqual(compute_crop_rect(640, 480, 1.0), (0, 0, 640, 480))
+        self.assertEqual(compute_crop_rect(640, 480, 2.0, 0.5, 0.5), (160, 120, 480, 360))
+        self.assertEqual(compute_crop_rect(640, 480, 2.0, 0.0, 0.0), (0, 0, 320, 240))
+        self.assertEqual(compute_crop_rect(640, 480, 2.0, 1.0, 1.0), (320, 240, 640, 480))
+        x1, y1, x2, y2 = compute_crop_rect(640, 480, 3.0, 0.5, 0.5)
+        self.assertEqual((x2 - x1) % 2, 0)
+        self.assertEqual((y2 - y1) % 2, 0)
+        x1, y1, x2, y2 = compute_crop_rect(640, 480, 20.0, 0.5, 0.5)
+        self.assertGreaterEqual(x2 - x1, 64)
+        self.assertGreaterEqual(y2 - y1, 48)
+        self.assertEqual((x2 - x1) % 2, 0)
+        self.assertEqual((y2 - y1) % 2, 0)
 
     def test_live_config_update_ignores_unknown_keys(self) -> None:
         live = LiveConfig(TrackerConfig())
@@ -84,6 +104,9 @@ class TestConfig(unittest.TestCase):
                 "af_mode": "manual",
                 "af_range": "macro",
                 "lens_position": 4.5,
+                "zoom": 2.5,
+                "pan_x": 0.25,
+                "pan_y": 0.75,
             }
         )
         self.assertEqual(updated.polarity, "dark")
@@ -92,6 +115,9 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(updated.af_mode, "manual")
         self.assertEqual(updated.af_range, "macro")
         self.assertEqual(updated.lens_position, 4.5)
+        self.assertEqual(updated.zoom, 2.5)
+        self.assertEqual(updated.pan_x, 0.25)
+        self.assertEqual(updated.pan_y, 0.75)
         self.assertEqual(updated.port, 8080)
 
 
@@ -296,6 +322,8 @@ class TestHTTPServer(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 html = resp.read().decode("utf-8")
                 self.assertIn("/stream.mjpg", html)
+                self.assertIn("c-zoom", html)
+                self.assertNotIn("targets-list", html)
                 self.assertNotIn("https://", html)
             self.assertEqual(engine.clear_calls, 1)
             self.assertTrue(engine.last_reset_tracks)

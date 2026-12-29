@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from .camera import BaseCamera, open_camera
-from .config import LiveConfig, TrackerConfig
+from .config import LiveConfig, TrackerConfig, compute_crop_rect
 from .tracker import FrameResult, MultiTargetTracker
 
 log = logging.getLogger("bittracker")
@@ -201,18 +201,19 @@ class TrackerEngine:
         last_frame_ts = time.monotonic()
         last_log_ts = time.monotonic()
         last_meta_ts = 0.0
+        prev_crop: Optional[tuple[int, int, int, int]] = None
         frames = 0
         consecutive_read_errors = 0
 
         init_cfg = self.live_config.snapshot()
         log.info(
-            "Tracking loop started (polarity=%s, thresh=%s, d=%.0f..%.0fpx, max_targets=%d, scale=%.2f)",
+            "Tracking loop started (polarity=%s, thresh=%s, d=%.0f..%.0fpx, max_targets=%d, zoom=%.2fx)",
             init_cfg.polarity,
             init_cfg.thresh_mode,
             init_cfg.min_diameter,
             init_cfg.max_diameter,
             init_cfg.max_targets,
-            init_cfg.detect_scale,
+            init_cfg.zoom,
         )
 
         while not self._stop_event.is_set():
@@ -226,6 +227,26 @@ class TrackerEngine:
             consecutive_read_errors = 0
 
             cfg = self.live_config.snapshot()
+            raw_h, raw_w = gray.shape[:2]
+            crop = compute_crop_rect(raw_w, raw_h, cfg.zoom, cfg.pan_x, cfg.pan_y)
+            if prev_crop is not None and crop != prev_crop:
+                tracker.clear_trails(reset_tracks=True)
+                log.info(
+                    "Crop updated: %dx%d (from %dx%d, zoom=%.2fx) — trails cleared",
+                    crop[2] - crop[0],
+                    crop[3] - crop[1],
+                    raw_w,
+                    raw_h,
+                    cfg.zoom,
+                )
+            prev_crop = crop
+
+            if crop != (0, 0, raw_w, raw_h):
+                x1, y1, x2, y2 = crop
+                gray = gray[y1:y2, x1:x2]
+                if color is not None:
+                    color = color[y1:y2, x1:x2]
+
             self._frame_height, self._frame_width = gray.shape[:2]
 
             result: FrameResult = tracker.process(gray, ts, cfg)
@@ -317,6 +338,9 @@ class TrackerEngine:
                 "trace_count": result.trace_count,
                 "frame_width": self._frame_width,
                 "frame_height": self._frame_height,
+                "sensor_width": raw_w,
+                "sensor_height": raw_h,
+                "zoom": round(cfg.zoom, 2),
                 "camera": self._camera_name,
                 "has_autofocus": bool(camera.has_autofocus),
                 "focus_locked": bool(self._focus_locked or cfg.af_mode == "manual"),
