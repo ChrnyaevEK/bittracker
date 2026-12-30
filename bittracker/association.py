@@ -114,7 +114,6 @@ class AssociationEvents:
 
     active_tracks: List[TrackSnapshot]
     new_segments: List[TrailSegment]
-    new_trace_points: List[Tuple[int, float, float, float, float]]  # (id, t, x, y, diam)
     confirmed_ids: List[int]
     expired_ids: List[int]
 
@@ -210,7 +209,6 @@ class TrackManager:
         )
 
         new_segments: List[TrailSegment] = []
-        new_trace_points: List[Tuple[int, float, float, float, float]] = []
         confirmed_ids: List[int] = []
         expired_ids: List[int] = []
 
@@ -253,12 +251,10 @@ class TrackManager:
                     tr.confirmed = True
                     self._total_confirmed += 1
                     confirmed_ids.append(tr.track_id)
-                    self._flush_pending_points(tr, new_segments, new_trace_points)
+                    self._flush_pending_points(tr, new_segments)
             else:
                 min_step = 0.0 if cfg.trace_scroll else cfg.trace_min_step_px
-                self._append_confirmed_point(
-                    tr, timestamp, out_x, out_y, cand.diameter, min_step, new_segments, new_trace_points
-                )
+                self._append_confirmed_point(tr, out_x, out_y, min_step, new_segments)
 
         # 4. Mark unmatched tracks as missed; prune expired tracks
         kept_tracks: List[ManagedTrack] = []
@@ -308,7 +304,7 @@ class TrackManager:
                     tr.confirmed = True
                     self._total_confirmed += 1
                     confirmed_ids.append(tid)
-                    self._flush_pending_points(tr, new_segments, new_trace_points)
+                    self._flush_pending_points(tr, new_segments)
                 self._tracks.append(tr)
 
         # 6. Build immutable snapshots for confirmed tracks
@@ -347,7 +343,6 @@ class TrackManager:
         return AssociationEvents(
             active_tracks=snapshots,
             new_segments=new_segments,
-            new_trace_points=new_trace_points,
             confirmed_ids=confirmed_ids,
             expired_ids=expired_ids,
         )
@@ -356,11 +351,9 @@ class TrackManager:
     def _flush_pending_points(
         tr: ManagedTrack,
         new_segments: List[TrailSegment],
-        new_trace_points: List[Tuple[int, float, float, float, float]],
     ) -> None:
         prev: Optional[Tuple[float, float]] = None
-        for t, x, y, d in tr.pending_points:
-            new_trace_points.append((tr.track_id, t, x, y, d))
+        for _t, x, y, _d in tr.pending_points:
             if prev is None:
                 # Draw a 0-length dot segment so even a single-spot confirmed target is visible.
                 new_segments.append(TrailSegment(tr.track_id, tr.color_bgr, x, y, x, y))
@@ -373,13 +366,10 @@ class TrackManager:
     @staticmethod
     def _append_confirmed_point(
         tr: ManagedTrack,
-        t: float,
         x: float,
         y: float,
-        d: float,
         min_step_px: float,
         new_segments: List[TrailSegment],
-        new_trace_points: List[Tuple[int, float, float, float, float]],
     ) -> None:
         if tr.last_drawn_xy is not None:
             lx, ly = tr.last_drawn_xy
@@ -389,4 +379,3 @@ class TrackManager:
         else:
             new_segments.append(TrailSegment(tr.track_id, tr.color_bgr, x, y, x, y))
         tr.last_drawn_xy = (x, y)
-        new_trace_points.append((tr.track_id, t, x, y, d))

@@ -40,8 +40,19 @@
       <div class="actions" style="margin-top:6px;">
         <button id="btn-save" type="button">Save</button>
         <button id="btn-clear" type="button">Clear Tracks</button>
-        <a href="/api/trace.csv" download="bittracker-trace.csv"><button type="button">CSV</button></a>
       </div>
+
+      <fieldset>
+        <legend>Configs</legend>
+        <div class="row">
+          <select id="c-config-select" style="width:170px;"></select>
+          <button id="btn-cfg-del" type="button">Del</button>
+        </div>
+        <div class="row" style="margin-bottom:0;">
+          <input id="c-config-name" type="text" placeholder="new config name" style="width:166px;" />
+          <button id="btn-cfg-add" type="button">Save as</button>
+        </div>
+      </fieldset>
 
       <fieldset>
         <legend>Status</legend>
@@ -54,6 +65,46 @@
         <div class="row"><span>Precision</span><span id="m-precision">-- mm</span></div>
         <div id="metric-focus" class="row" style="display:none;"><span>Focus</span><span id="m-focus">--</span></div>
         <div class="row"><span>Cam</span><span id="m-cam">--</span></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Source &amp; Files</legend>
+        <div class="row">
+          <label for="c-source-mode">Source</label>
+          <select id="c-source-mode">
+            <option value="live">Live camera</option>
+            <option value="file">Video file</option>
+          </select>
+        </div>
+        <div id="wrap-rec" class="row">
+          <button id="btn-rec" type="button">Record</button>
+          <span id="rec-status">idle</span>
+        </div>
+        <div id="wrap-file" style="display:none;">
+          <div class="row">
+            <label for="c-video-select">File</label>
+            <select id="c-video-select" style="width:170px;"></select>
+          </div>
+          <div class="actions" style="margin-top:4px; margin-bottom:2px;">
+            <button id="btn-analyze" type="button">Run</button>
+            <button id="btn-src-dl" type="button">DL</button>
+            <button id="btn-src-del" type="button">Del</button>
+          </div>
+          <div class="row"><span>Progress</span><span id="analyze-status">idle</span></div>
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <input id="file-upload" type="file" accept="video/*" style="display:none;" />
+          <button id="btn-upload" type="button">Upload video</button>
+          <span id="upload-status"></span>
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <label for="c-result-select">Result</label>
+          <select id="c-result-select" style="width:170px;"></select>
+        </div>
+        <div class="actions" style="margin-top:4px; margin-bottom:0;">
+          <button id="btn-res-dl" type="button">Download</button>
+          <button id="btn-res-del" type="button">Delete</button>
+        </div>
       </fieldset>
 
       <fieldset>
@@ -398,6 +449,34 @@
       const valCirc = el("v-circ");
       const valJpeg = el("v-jpeg");
       const valLens = el("v-lens");
+
+      const sourceModeSel = el("c-source-mode");
+      const wrapRec = el("wrap-rec");
+      const btnRec = el("btn-rec");
+      const recStatus = el("rec-status");
+      const wrapFile = el("wrap-file");
+      const videoSelect = el("c-video-select");
+      const btnAnalyze = el("btn-analyze");
+      const btnSrcDl = el("btn-src-dl");
+      const btnSrcDel = el("btn-src-del");
+      const analyzeStatus = el("analyze-status");
+      const fileUpload = el("file-upload");
+      const btnUpload = el("btn-upload");
+      const uploadStatus = el("upload-status");
+      const resultSelect = el("c-result-select");
+      const btnResDl = el("btn-res-dl");
+      const btnResDel = el("btn-res-del");
+      let sourceMode = "live";
+      let isRecording = false;
+      let lastRecFile = null;
+      let isAnalyzing = false;
+      let lastResultFile = null;
+      const configSelect = el("c-config-select");
+      const configNameInput = el("c-config-name");
+      const btnCfgAdd = el("btn-cfg-add");
+      const btnCfgDel = el("btn-cfg-del");
+      let activeConfigName = "";
+      let uploadMsgTimer = null;
 
       function clearTraceCanvas() {
         trailCtx.imageSmoothingEnabled = false;
@@ -886,6 +965,39 @@
           inputs.video_enabled.checked = Boolean(s.video_enabled);
           applyVideoMode(s.video_enabled);
         }
+        if (s.source_mode !== undefined && s.source_mode !== sourceMode && document.activeElement !== sourceModeSel) {
+          syncSourceModeUI(s.source_mode);
+        }
+        if (s.recording !== undefined) {
+          const nextRec = Boolean(s.recording);
+          if (isRecording && !nextRec && lastRecFile) {
+            loadVideos(lastRecFile, null);
+          }
+          isRecording = nextRec;
+          if (nextRec && s.rec_file) lastRecFile = s.rec_file;
+          btnRec.textContent = nextRec ? "Stop Rec" : "Record";
+          recStatus.textContent = nextRec ? ("REC " + String(s.rec_frames ?? 0) + "f") : "idle";
+        }
+        if (s.analysis) {
+          const a = s.analysis;
+          const nextRun = Boolean(a.running);
+          if (isAnalyzing && !nextRun && a.result_video) {
+            lastResultFile = a.result_video;
+            loadVideos(null, a.result_video);
+          }
+          isAnalyzing = nextRun;
+          btnAnalyze.textContent = nextRun ? "Stop" : "Run";
+          if (nextRun) {
+            const totalTxt = a.total > 0 ? (" (" + a.frame + "/" + a.total + ")") : (" (" + a.frame + "f)");
+            analyzeStatus.textContent = Number(a.percent || 0).toFixed(0) + "%" + totalTxt;
+          } else if (a.error) {
+            analyzeStatus.textContent = "err: " + String(a.error).slice(0, 22);
+          } else if (a.done && a.result_video) {
+            analyzeStatus.textContent = "done";
+          } else {
+            analyzeStatus.textContent = "idle";
+          }
+        }
         if (!videoEnabled) renderTraceOnly(s);
       }
 
@@ -995,6 +1107,93 @@
         if (updated) applyConfigToUI(updated);
       }
 
+      function formatSize(bytes) {
+        const n = Number(bytes || 0);
+        if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + "M";
+        if (n >= 1024) return Math.round(n / 1024) + "K";
+        return n + "B";
+      }
+
+      function syncSourceModeUI(mode) {
+        sourceMode = mode === "file" ? "file" : "live";
+        sourceModeSel.value = sourceMode;
+        wrapRec.style.display = sourceMode === "live" ? "flex" : "none";
+        wrapFile.style.display = sourceMode === "file" ? "block" : "none";
+      }
+
+      function populateSelect(sel, items, preferred, emptyLabel) {
+        const keep = preferred || sel.value;
+        sel.innerHTML = "";
+        if (!Array.isArray(items) || items.length === 0) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = emptyLabel;
+          sel.appendChild(opt);
+          return "";
+        }
+        let found = false;
+        for (const item of items) {
+          const opt = document.createElement("option");
+          opt.value = item.name;
+          opt.textContent = item.name + " (" + formatSize(item.size_bytes) + ")";
+          if (item.name === keep) {
+            opt.selected = true;
+            found = true;
+          }
+          sel.appendChild(opt);
+        }
+        if (!found) sel.selectedIndex = 0;
+        return sel.value;
+      }
+
+      function triggerDownload(kind, name) {
+        if (!name) return;
+        const a = document.createElement("a");
+        a.href = "/api/videos/download?kind=" + encodeURIComponent(kind) + "&name=" + encodeURIComponent(name);
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+
+      function setUploadMsg(msg, timeoutMs) {
+        uploadStatus.textContent = msg;
+        if (uploadMsgTimer) clearTimeout(uploadMsgTimer);
+        if (timeoutMs > 0) {
+          uploadMsgTimer = setTimeout(() => { uploadStatus.textContent = ""; }, timeoutMs);
+        }
+      }
+
+      async function loadVideos(preferSource, preferResult) {
+        try {
+          const res = await fetch("/api/videos", { cache: "no-store" });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data.source_mode) syncSourceModeUI(data.source_mode);
+          const srcPick = populateSelect(
+            videoSelect,
+            data.sources,
+            preferSource || data.selected_video,
+            "(no videos)"
+          );
+          populateSelect(
+            resultSelect,
+            data.results,
+            preferResult || lastResultFile,
+            "(no results)"
+          );
+          const hasSrc = Boolean(srcPick);
+          btnAnalyze.disabled = !hasSrc && !isAnalyzing;
+          btnSrcDl.disabled = !hasSrc;
+          btnSrcDel.disabled = !hasSrc;
+          const hasRes = Boolean(resultSelect.value);
+          btnResDl.disabled = !hasRes;
+          btnResDel.disabled = !hasRes;
+        } catch {
+          // ignore transient offline error
+        }
+      }
+
       async function loadConfig() {
         try {
           const res = await fetch("/api/config", { cache: "no-store" });
@@ -1003,6 +1202,195 @@
           // ignore transient offline error
         }
       }
+
+      sourceModeSel.addEventListener("change", async () => {
+        const mode = sourceModeSel.value;
+        syncSourceModeUI(mode);
+        const body = mode === "file" ? { mode, name: videoSelect.value || null } : { mode };
+        await postJSON("/api/source", body);
+        loadVideos();
+      });
+
+      videoSelect.addEventListener("change", async () => {
+        const name = videoSelect.value;
+        btnAnalyze.disabled = !name && !isAnalyzing;
+        btnSrcDl.disabled = !name;
+        btnSrcDel.disabled = !name;
+        if (sourceMode === "file" && name) {
+          await postJSON("/api/source", { mode: "file", name });
+        }
+      });
+
+      resultSelect.addEventListener("change", () => {
+        const hasRes = Boolean(resultSelect.value);
+        btnResDl.disabled = !hasRes;
+        btnResDel.disabled = !hasRes;
+      });
+
+      btnRec.addEventListener("click", async () => {
+        if (!isRecording) {
+          const res = await postJSON("/api/record/start");
+          if (res && res.ok) {
+            isRecording = true;
+            lastRecFile = res.name || res.rec_file || null;
+            btnRec.textContent = "Stop Rec";
+            recStatus.textContent = "REC 0f";
+          } else {
+            recStatus.textContent = "rec err";
+          }
+        } else {
+          const res = await postJSON("/api/record/stop");
+          isRecording = false;
+          btnRec.textContent = "Record";
+          const savedName = (res && res.saved && res.saved.name) ? res.saved.name : lastRecFile;
+          recStatus.textContent = savedName ? "saved" : "idle";
+          loadVideos(savedName, null);
+        }
+      });
+
+      btnAnalyze.addEventListener("click", async () => {
+        if (!isAnalyzing) {
+          const name = videoSelect.value;
+          if (!name) return;
+          analyzeStatus.textContent = "starting";
+          const res = await postJSON("/api/analyze/start", { name });
+          if (res && res.ok) {
+            isAnalyzing = true;
+            btnAnalyze.textContent = "Stop";
+          } else {
+            analyzeStatus.textContent = "error";
+          }
+        } else {
+          analyzeStatus.textContent = "stopping";
+          await postJSON("/api/analyze/stop");
+          isAnalyzing = false;
+          btnAnalyze.textContent = "Run";
+          loadVideos();
+        }
+      });
+
+      btnUpload.addEventListener("click", () => {
+        fileUpload.value = "";
+        fileUpload.click();
+      });
+
+      fileUpload.addEventListener("change", async () => {
+        const file = fileUpload.files && fileUpload.files[0];
+        if (!file) return;
+        setUploadMsg("uploading...", 0);
+        try {
+          const res = await fetch("/api/videos/upload?name=" + encodeURIComponent(file.name), {
+            method: "POST",
+            headers: { "Content-Type": file.type || "application/octet-stream" },
+            body: file,
+          });
+          if (!res.ok) {
+            setUploadMsg("upload err", 2500);
+            return;
+          }
+          const data = await res.json();
+          const uploadedName = data && data.file ? data.file.name : "";
+          setUploadMsg("uploaded", 2000);
+          await loadVideos(uploadedName, null);
+          if (sourceMode === "file" && uploadedName) {
+            await postJSON("/api/source", { mode: "file", name: uploadedName });
+          }
+        } catch {
+          setUploadMsg("upload err", 2500);
+        }
+      });
+
+      btnSrcDl.addEventListener("click", () => triggerDownload("source", videoSelect.value));
+      btnResDl.addEventListener("click", () => triggerDownload("result", resultSelect.value));
+
+      btnSrcDel.addEventListener("click", async () => {
+        const name = videoSelect.value;
+        if (!name) return;
+        await postJSON("/api/videos/delete", { name, kind: "source" });
+        loadVideos();
+      });
+
+      btnResDel.addEventListener("click", async () => {
+        const name = resultSelect.value;
+        if (!name) return;
+        await postJSON("/api/videos/delete", { name, kind: "result" });
+        loadVideos();
+      });
+
+      function renderConfigProfiles(profiles, active) {
+        activeConfigName = active || "";
+        configSelect.innerHTML = "";
+        if (!Array.isArray(profiles) || profiles.length === 0) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "(no saved configs)";
+          configSelect.appendChild(opt);
+          btnCfgDel.disabled = true;
+          return;
+        }
+        if (!activeConfigName) {
+          const ph = document.createElement("option");
+          ph.value = "";
+          ph.textContent = "(select config)";
+          ph.selected = true;
+          configSelect.appendChild(ph);
+        }
+        for (const name of profiles) {
+          const opt = document.createElement("option");
+          opt.value = name;
+          opt.textContent = name;
+          if (name === activeConfigName) opt.selected = true;
+          configSelect.appendChild(opt);
+        }
+        btnCfgDel.disabled = !configSelect.value;
+      }
+
+      async function loadConfigs() {
+        try {
+          const res = await fetch("/api/configs", { cache: "no-store" });
+          if (!res.ok) return;
+          const data = await res.json();
+          renderConfigProfiles(data.profiles || [], data.active || "");
+        } catch {
+          // ignore transient offline error
+        }
+      }
+
+      async function saveConfigAs() {
+        const name = (configNameInput.value || "").trim();
+        if (!name) return;
+        const res = await postJSON("/api/configs/save", { name });
+        if (res && res.ok) {
+          configNameInput.value = "";
+          renderConfigProfiles(res.profiles || [], res.active || "");
+        }
+      }
+
+      configSelect.addEventListener("change", async () => {
+        const name = configSelect.value;
+        btnCfgDel.disabled = !name;
+        if (!name) return;
+        const res = await postJSON("/api/configs/select", { name });
+        if (res && res.ok) {
+          renderConfigProfiles(res.profiles || [], res.active || "");
+          if (res.config) applyConfigToUI(res.config);
+        }
+      });
+
+      btnCfgAdd.addEventListener("click", saveConfigAs);
+      configNameInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          saveConfigAs();
+        }
+      });
+
+      btnCfgDel.addEventListener("click", async () => {
+        const name = configSelect.value;
+        if (!name) return;
+        const res = await postJSON("/api/configs/delete", { name });
+        if (res) renderConfigProfiles(res.profiles || [], res.active || "");
+      });
 
       btnSave.addEventListener("click", async () => {
         const res = await postJSON("/api/save-settings");
@@ -1179,7 +1567,7 @@
         }
       });
 
-      loadConfig().finally(() => {
+      Promise.all([loadConfig(), loadConfigs(), loadVideos()]).finally(() => {
         if (videoEnabled) {
           streamCanvas.style.display = "block";
           startFrameLoop(false);

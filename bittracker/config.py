@@ -6,8 +6,9 @@ from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
+import re
 import threading
-from typing import Any
+from typing import Any, Optional
 
 
 VALID_POLARITIES = ("bright", "dark", "auto")
@@ -84,10 +85,9 @@ class TrackerConfig:
 
     # Persistent trail & overlays
     trace_width: int = 2  # line thickness in pixels (1..10; 1 = crisp pixel-level trail)
-    trace_min_step_px: float = 0.75  # minimum movement before recording a new CSV point (0 = every move)
+    trace_min_step_px: float = 0.75  # minimum movement before drawing a new trail segment (0 = every move)
     trace_scroll: bool = False  # waterfall/spectrograph mode: pull old trails downward every frame
     trace_scroll_px: int = 1  # vertical pixels to shift old trails downward per frame (1..20)
-    max_trace_points: int = 200000  # generous cap for CSV/JSON export history
     show_overlay: bool = True
     show_trace: bool = True
     show_target_symbol: bool = True
@@ -173,7 +173,6 @@ class TrackerConfig:
         c.trace_width = max(1, min(10, int(c.trace_width)))
         c.trace_min_step_px = max(0.0, min(20.0, float(c.trace_min_step_px)))
         c.trace_scroll_px = max(1, min(20, int(c.trace_scroll_px)))
-        c.max_trace_points = max(100, min(1_000_000, int(c.max_trace_points)))
         c.log_interval = max(0.0, min(60.0, float(c.log_interval)))
         return c
 
@@ -363,6 +362,8 @@ class LiveConfig:
 
 
 DEFAULT_SETTINGS_FILE = "settings.json"
+DEFAULT_CONFIGS_DIR = Path("configs")
+_SAFE_CONFIG_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def load_saved_settings(path: str | Path) -> dict[str, Any]:
@@ -379,12 +380,94 @@ def load_saved_settings(path: str | Path) -> dict[str, Any]:
     return {k: v for k, v in raw.items() if k in LIVE_CONFIG_KEYS}
 
 
-def save_settings(path: str | Path, cfg: TrackerConfig) -> Path:
-    """Atomically write live config keys to a local JSON file."""
+def load_active_config_name(path: str | Path) -> Optional[str]:
+    """Read optional active_config name stored in settings.json."""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    val = raw.get("active_config")
+    if not isinstance(val, str) or not val.strip():
+        return None
+    try:
+        return sanitize_config_name(val)
+    except ValueError:
+        return None
+
+
+def save_settings(path: str | Path, cfg: TrackerConfig, active_config: Optional[str] = None) -> Path:
+    """Atomically write live config keys (and optional active profile name) to a local JSON file."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    data = {k: getattr(cfg, k) for k in sorted(LIVE_CONFIG_KEYS)}
+    data: dict[str, Any] = {k: getattr(cfg, k) for k in sorted(LIVE_CONFIG_KEYS)}
+    if active_config:
+        data["active_config"] = sanitize_config_name(active_config)
     tmp = p.with_suffix(p.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, p)
     return p
+
+
+def sanitize_config_name(name: str) -> str:
+    """Normalize a user-provided config profile name into a safe filename stem."""
+    raw = str(name or "").strip()
+    if raw.lower().endswith(".json"):
+        raw = raw[:-5]
+    cleaned = _SAFE_CONFIG_NAME_RE.sub("_", raw).strip("._-")
+    if not cleaned or cleaned in (".", ".."):
+        raise ValueError("Invalid config name")
+    return cleaned[:64]
+
+
+def resolve_config_path(name: str, configs_dir: str | Path = DEFAULT_CONFIGS_DIR) -> Path:
+    """Resolve a profile JSON path safely within configs_dir."""
+    base = Path(configs_dir)
+    base.mkdir(parents=True, exist_ok=True)
+    safe = sanitize_config_name(name)
+    candidate = (base / f"{safe}.json").resolve()
+    if candidate.parent != base.resolve():
+        raise ValueError("Invalid config path")
+    return candidate
+
+
+def list_config_profiles(configs_dir: str | Path = DEFAULT_CONFIGS_DIR) -> list[str]:
+    """Return sorted names of saved config profiles."""
+    base = Path(configs_dir)
+    if not base.is_dir():
+        return []
+    names = [entry.stem for entry in base.iterdir() if entry.is_file() and entry.suffix.lower() == ".json"]
+    names.sort(key=str.lower)
+    return names
+
+
+def save_config_profile(
+    name: str,
+    cfg: TrackerConfig,
+    configs_dir: str | Path = DEFAULT_CONFIGS_DIR,
+) -> str:
+    """Atomically save a named config profile JSON and return its sanitized name."""
+    path = resolve_config_path(name, configs_dir=configs_dir)
+    save_settings(path, cfg)
+    return path.stem
+
+
+def load_config_profile(name: str, configs_dir: str | Path = DEFAULT_CONFIGS_DIR) -> tuple[str, dict[str, Any]]:
+    """Load a named config profile JSON; raises FileNotFoundError if missing."""
+    path = resolve_config_path(name, configs_dir=configs_dir)
+    if not path.is_file():
+        raise FileNotFoundError(f"Config not found: {path.stem}")
+    return path.stem, load_saved_settings(path)
+
+
+def delete_config_profile(name: str, configs_dir: str | Path = DEFAULT_CONFIGS_DIR) -> tuple[str, bool]:
+    """Delete a named config profile JSON. Returns (sanitized_name, deleted)."""
+    path = resolve_config_path(name, configs_dir=configs_dir)
+    if not path.is_file():
+        return path.stem, False
+    path.unlink()
+    return path.stem, True

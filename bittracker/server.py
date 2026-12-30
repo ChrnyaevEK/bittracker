@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import csv
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import io
 import json
 import logging
+import mimetypes
 from pathlib import Path
 import socket
 import time
@@ -115,29 +114,8 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, self.engine.live_config.snapshot().to_public_dict())
             return
 
-        if path == "/api/trace":
-            qs = parse_qs(parsed.query)
-            limit = None
-            if "limit" in qs:
-                try:
-                    limit = int(qs["limit"][0])
-                except ValueError:
-                    limit = None
-            self._send_json(HTTPStatus.OK, {"points": self.engine.get_trace(limit=limit)})
-            return
-
-        if path == "/api/trace.csv":
-            buf = io.StringIO()
-            writer = csv.writer(buf)
-            writer.writerow(["track_id", "time_s", "x_px", "y_px", "diameter_px"])
-            for pt in self.engine.get_trace():
-                writer.writerow([pt["id"], pt["t"], pt["x"], pt["y"], pt["d"]])
-            self._send_bytes(
-                HTTPStatus.OK,
-                "text/csv; charset=utf-8",
-                buf.getvalue().encode("utf-8"),
-                extra_headers={"Content-Disposition": 'attachment; filename="bittracker-trace.csv"'},
-            )
+        if path == "/api/configs":
+            self._send_json(HTTPStatus.OK, self.engine.list_configs())
             return
 
         if path == "/api/events":
@@ -146,6 +124,14 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/frame.jpg":
             self._handle_single_frame(parse_qs(parsed.query))
+            return
+
+        if path == "/api/videos":
+            self._send_json(HTTPStatus.OK, self.engine.list_videos())
+            return
+
+        if path == "/api/videos/download":
+            self._handle_video_download(parse_qs(parsed.query))
             return
 
         if path == "/stream.mjpg":
@@ -194,6 +180,47 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/save-settings":
             ok, saved_path, cfg_dict = self.engine.save_settings()
             self._send_json(HTTPStatus.OK, {"ok": ok, "path": saved_path, "config": cfg_dict})
+            return
+
+        if path == "/api/configs/save":
+            try:
+                body = self._read_json_body()
+                name = str(body.get("name", "")).strip()
+                res = self.engine.save_config_profile(name)
+                self._send_json(HTTPStatus.OK, res)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/configs/select":
+            try:
+                body = self._read_json_body()
+                name = str(body.get("name", "")).strip()
+                res = self.engine.switch_config_profile(name)
+                self._send_json(HTTPStatus.OK, res)
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/configs/delete":
+            try:
+                body = self._read_json_body()
+                name = str(body.get("name", "")).strip()
+                res = self.engine.delete_config_profile(name)
+                if not res.get("ok"):
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Config not found"})
+                    return
+                self._send_json(HTTPStatus.OK, res)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
         if path == "/api/webrtc/offer":
@@ -246,7 +273,154 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
+        if path == "/api/videos/upload":
+            self._handle_video_upload(parse_qs(parsed.query))
+            return
+
+        if path == "/api/videos/delete":
+            try:
+                body = self._read_json_body()
+                name = str(body.get("name", "")).strip()
+                kind = str(body.get("kind", "source")).strip().lower()
+                if kind not in ("source", "result"):
+                    raise ValueError("kind must be 'source' or 'result'")
+                deleted = self.engine.delete_video(name, kind=kind)
+                if not deleted:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "File not found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "deleted": name, "kind": kind})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/source":
+            try:
+                body = self._read_json_body()
+                mode = str(body.get("mode", "live"))
+                name = body.get("name")
+                res = self.engine.select_source(mode, filename=str(name) if name is not None else None)
+                self._send_json(HTTPStatus.OK, {"ok": True, **res})
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/record/start":
+            try:
+                res = self.engine.start_recording()
+                self._send_json(HTTPStatus.OK, res)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/record/stop":
+            try:
+                info = self.engine.stop_recording()
+                self._send_json(HTTPStatus.OK, {"ok": True, "saved": info})
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/analyze/start":
+            try:
+                body = self._read_json_body()
+                name = body.get("name")
+                res = self.engine.start_analysis(filename=str(name) if name else None)
+                self._send_json(HTTPStatus.OK, res)
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/analyze/stop":
+            try:
+                res = self.engine.stop_analysis()
+                self._send_json(HTTPStatus.OK, res)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+    def _handle_video_upload(self, qs: dict[str, list[str]]) -> None:
+        name = qs.get("name", [""])[0].strip()
+        if not name:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Missing file name"})
+            return
+        length_hdr = self.headers.get("Content-Length", "")
+        try:
+            content_length = int(length_hdr)
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
+            return
+        if content_length <= 0:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Empty upload"})
+            return
+        try:
+            self.connection.settimeout(30.0)
+        except OSError:
+            pass
+        try:
+            item = self.engine.upload_video(name, self.rfile, content_length)
+            self._send_json(HTTPStatus.OK, {"ok": True, "file": item})
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:
+            log.warning("Upload failed for %s: %s", name, exc)
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+    def _handle_video_download(self, qs: dict[str, list[str]]) -> None:
+        name = qs.get("name", [""])[0].strip()
+        kind = qs.get("kind", ["source"])[0].strip().lower()
+        if kind not in ("source", "result"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid kind"})
+            return
+        try:
+            path = self.engine.get_video_path(name, kind=kind)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        except FileNotFoundError:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "File not found"})
+            return
+
+        size = path.stat().st_size
+        ctype, _ = mimetypes.guess_type(path.name)
+        if not ctype:
+            ctype = "application/octet-stream"
+        safe_dl = path.name.replace('"', "")
+
+        try:
+            self.connection.settimeout(30.0)
+        except OSError:
+            pass
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Disposition", f'attachment; filename="{safe_dl}"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            with path.open("rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            self.close_connection = True
 
     def _handle_single_frame(self, qs: dict[str, list[str]]) -> None:
         if not self.engine.live_config.snapshot().video_enabled:

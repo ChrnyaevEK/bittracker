@@ -3,14 +3,37 @@
 from __future__ import annotations
 
 from collections import deque
+from datetime import datetime
 import logging
+import math
 from pathlib import Path
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, BinaryIO, Dict, Optional
 
 from .camera import Picamera2Backend
-from .config import DEFAULT_SETTINGS_FILE, LiveConfig, TrackerConfig, save_settings as write_settings_file
+from .config import (
+    DEFAULT_CONFIGS_DIR,
+    DEFAULT_SETTINGS_FILE,
+    LiveConfig,
+    TrackerConfig,
+    delete_config_profile as remove_config_profile,
+    list_config_profiles,
+    load_active_config_name,
+    load_config_profile,
+    save_config_profile as write_config_profile,
+    save_settings as write_settings_file,
+)
+from .media import (
+    VIDEOS_DIR,
+    VideoRecorder,
+    delete_media_file,
+    ensure_media_dirs,
+    list_media,
+    open_video_writer,
+    resolve_media_path,
+    save_uploaded_file,
+)
 from .scoring import compute_mm_metrics
 from .tracker import FrameResult, MultiTargetTracker
 from .webrtc import WebRTCManager
@@ -21,9 +44,42 @@ log = logging.getLogger("bittracker")
 class TrackerEngine:
     """Runs camera + multi-target CV tracking in a single tight loop with demand-driven JPEG encoding."""
 
-    def __init__(self, config: TrackerConfig, settings_path: str | Path = DEFAULT_SETTINGS_FILE) -> None:
+    def __init__(
+        self,
+        config: TrackerConfig,
+        settings_path: str | Path = DEFAULT_SETTINGS_FILE,
+        videos_dir: str | Path = VIDEOS_DIR,
+        configs_dir: str | Path = DEFAULT_CONFIGS_DIR,
+    ) -> None:
         self.live_config = LiveConfig(config)
         self._settings_path = Path(settings_path)
+        self._configs_dir = Path(configs_dir)
+        self._configs_dir.mkdir(parents=True, exist_ok=True)
+        active = load_active_config_name(self._settings_path)
+        self._active_config_name: Optional[str] = (
+            active if (active and active in list_config_profiles(self._configs_dir)) else None
+        )
+        self._videos_dir = Path(videos_dir)
+        ensure_media_dirs(self._videos_dir)
+        self._recorder = VideoRecorder(self._videos_dir)
+        self._media_lock = threading.Lock()
+        self._engine_step_lock = threading.Lock()
+        self._source_mode: str = "live"
+        self._selected_video: Optional[str] = None
+        self._analysis_stop = threading.Event()
+        self._analysis_thread: Optional[threading.Thread] = None
+        self._analysis_active: bool = False
+        self._analysis_state: Dict[str, Any] = {
+            "running": False,
+            "filename": None,
+            "frame": 0,
+            "total": 0,
+            "percent": 0.0,
+            "result_video": None,
+            "error": None,
+            "done": False,
+        }
+
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -66,6 +122,12 @@ class TrackerEngine:
             "stream_clients": 0,
             "uptime_s": 0.0,
             "frames": 0,
+            "source_mode": "live",
+            "selected_video": None,
+            "recording": False,
+            "rec_file": None,
+            "rec_frames": 0,
+            "analysis": dict(self._analysis_state),
         }
 
         self._start_ts = time.monotonic()
@@ -89,7 +151,7 @@ class TrackerEngine:
             pan_y=cfg.pan_y,
         )
         self._camera_name = self._camera.name
-        self._tracker = MultiTargetTracker(max_trace_points=cfg.max_trace_points)
+        self._tracker = MultiTargetTracker()
         self._start_ts = time.monotonic()
         self._stop_event.clear()
 
@@ -99,6 +161,8 @@ class TrackerEngine:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self.stop_recording()
+        self.stop_analysis()
         with self._frame_cond:
             self._frame_cond.notify_all()
         with self._status_cond:
@@ -219,29 +283,494 @@ class TrackerEngine:
     def save_settings(self) -> tuple[bool, str, dict[str, Any]]:
         cfg = self.live_config.snapshot()
         try:
-            saved_path = write_settings_file(self._settings_path, cfg)
-            log.info("Saved settings to %s", saved_path)
+            active = self._active_config_name
+            if active:
+                write_config_profile(active, cfg, configs_dir=self._configs_dir)
+            saved_path = write_settings_file(self._settings_path, cfg, active_config=active)
+            log.info("Saved settings to %s%s", saved_path, f" (config={active})" if active else "")
             return (True, str(saved_path), cfg.to_public_dict())
         except Exception as exc:
             log.warning("Failed to save settings to %s: %s", self._settings_path, exc)
             return (False, str(self._settings_path), cfg.to_public_dict())
 
-    def get_trace(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
-        if self._tracker is None:
-            return []
-        pts = self._tracker.get_trace(limit=limit)
-        return [
-            {
-                "id": p.track_id,
-                "t": round(p.t - self._start_ts, 4),
-                "x": round(p.x, 2),
-                "y": round(p.y, 2),
-                "d": round(p.diameter, 2),
+    # --- Named config profiles ---
+
+    def list_configs(self) -> Dict[str, Any]:
+        profiles = list_config_profiles(self._configs_dir)
+        active = self._active_config_name if self._active_config_name in profiles else None
+        self._active_config_name = active
+        return {"profiles": profiles, "active": active}
+
+    def save_config_profile(self, name: str) -> Dict[str, Any]:
+        cfg = self.live_config.snapshot()
+        safe_name = write_config_profile(name, cfg, configs_dir=self._configs_dir)
+        self._active_config_name = safe_name
+        write_settings_file(self._settings_path, cfg, active_config=safe_name)
+        log.info("Saved config profile: %s", safe_name)
+        return {
+            "ok": True,
+            "active": safe_name,
+            "profiles": list_config_profiles(self._configs_dir),
+            "config": cfg.to_public_dict(),
+        }
+
+    def switch_config_profile(self, name: str) -> Dict[str, Any]:
+        safe_name, data = load_config_profile(name, configs_dir=self._configs_dir)
+        prev_cfg = self.live_config.snapshot()
+        updated = self.live_config.update(data)
+        self._active_config_name = safe_name
+        write_settings_file(self._settings_path, updated, active_config=safe_name)
+        if any(
+            getattr(prev_cfg, k) != getattr(updated, k)
+            for k in ("af_mode", "af_range", "lens_position")
+        ):
+            self.apply_focus()
+        if prev_cfg.video_enabled != updated.video_enabled:
+            self.notify_stream_state()
+        log.info("Switched to config profile: %s", safe_name)
+        return {
+            "ok": True,
+            "active": safe_name,
+            "profiles": list_config_profiles(self._configs_dir),
+            "config": updated.to_public_dict(),
+        }
+
+    def delete_config_profile(self, name: str) -> Dict[str, Any]:
+        safe_name, deleted = remove_config_profile(name, configs_dir=self._configs_dir)
+        if deleted and self._active_config_name == safe_name:
+            self._active_config_name = None
+            write_settings_file(self._settings_path, self.live_config.snapshot(), active_config=None)
+        if deleted:
+            log.info("Deleted config profile: %s", safe_name)
+        return {
+            "ok": deleted,
+            "deleted": safe_name,
+            "active": self._active_config_name,
+            "profiles": list_config_profiles(self._configs_dir),
+        }
+
+    # --- Local video files, recording, source selection & offline analysis ---
+
+    def _media_status_fields(self) -> Dict[str, Any]:
+        rec = self._recorder.status()
+        with self._media_lock:
+            return {
+                "source_mode": self._source_mode,
+                "selected_video": self._selected_video,
+                "recording": rec["recording"],
+                "rec_file": rec["rec_file"],
+                "rec_frames": rec["rec_frames"],
+                "analysis": dict(self._analysis_state),
             }
-            for p in pts
-        ]
+
+    def _push_media_status(self, state_override: Optional[str] = None) -> None:
+        fields = self._media_status_fields()
+        with self._status_cond:
+            self._status_seq += 1
+            self._latest_status.update(fields)
+            if state_override is not None:
+                self._latest_status["state"] = state_override
+            self._latest_status["trace_seq"] = self._status_seq
+            self._latest_status["clear_seq"] = self._clear_seq
+            self._status_cond.notify_all()
+
+    def list_videos(self) -> Dict[str, Any]:
+        data = list_media(self._videos_dir)
+        data.update(self._media_status_fields())
+        return data
+
+    def upload_video(self, filename: str, stream: BinaryIO, content_length: int) -> Dict[str, Any]:
+        item = save_uploaded_file(filename, stream, content_length, videos_dir=self._videos_dir)
+        log.info("Uploaded video %s (%d bytes)", item["name"], item["size_bytes"])
+        return item
+
+    def get_video_path(self, name: str, kind: str = "source") -> Path:
+        path = resolve_media_path(name, kind=kind, videos_dir=self._videos_dir)
+        if not path.is_file():
+            raise FileNotFoundError(f"File not found: {name}")
+        return path
+
+    def delete_video(self, name: str, kind: str = "source") -> bool:
+        with self._media_lock:
+            if kind == "source":
+                if self._analysis_active and self._analysis_state.get("filename") == name:
+                    raise ValueError("Cannot delete a video while it is being analyzed")
+                rec_info = self._recorder.status()
+                if rec_info["recording"] and rec_info["rec_file"] == name:
+                    raise ValueError("Cannot delete a video while it is being recorded")
+        deleted = delete_media_file(name, kind=kind, videos_dir=self._videos_dir)
+        if deleted and kind == "source":
+            with self._media_lock:
+                if self._selected_video == name:
+                    self._selected_video = None
+            self._push_media_status()
+        return deleted
+
+    def select_source(self, mode: str, filename: Optional[str] = None) -> Dict[str, Any]:
+        mode_norm = str(mode or "").strip().lower()
+        if mode_norm not in ("live", "file"):
+            raise ValueError("Source mode must be 'live' or 'file'")
+
+        if mode_norm == "file":
+            if filename:
+                self.get_video_path(filename, kind="source")
+            self.stop_recording()
+            with self._media_lock:
+                self._source_mode = "file"
+                if filename is not None:
+                    self._selected_video = filename or None
+            self._push_media_status(state_override="IDLE")
+        else:
+            self.stop_analysis()
+            with self._media_lock:
+                self._source_mode = "live"
+            self._push_media_status(state_override="SEARCHING")
+
+        return self._media_status_fields()
+
+    def start_recording(self) -> Dict[str, Any]:
+        with self._media_lock:
+            if self._source_mode != "live":
+                raise ValueError("Recording is only available in live camera mode")
+            if self._analysis_active:
+                raise ValueError("Cannot record while file analysis is running")
+        cfg = self.live_config.snapshot()
+        name = self._recorder.start(self._frame_width, self._frame_height, cfg.fps)
+        log.info("Started raw video recording: %s", name)
+        self._push_media_status()
+        return {"ok": True, "name": name, **self._media_status_fields()}
+
+    def stop_recording(self) -> Optional[Dict[str, Any]]:
+        info = self._recorder.stop()
+        if info is not None:
+            log.info(
+                "Stopped recording: %s (%d frames, %.2fs, %d bytes)",
+                info["name"],
+                info["frames"],
+                info["duration_s"],
+                info["size_bytes"],
+            )
+            self._push_media_status()
+        return info
+
+    def start_analysis(self, filename: Optional[str] = None) -> Dict[str, Any]:
+        if self._tracker is None:
+            raise ValueError("Tracker is not initialized")
+        with self._media_lock:
+            if self._analysis_active:
+                raise ValueError("Analysis is already running")
+            target_name = (filename or self._selected_video or "").strip()
+            if not target_name:
+                raise ValueError("No video file selected")
+        video_path = self.get_video_path(target_name, kind="source")
+        self.stop_recording()
+        with self._media_lock:
+            self._source_mode = "file"
+            self._selected_video = video_path.name
+            self._analysis_stop.clear()
+            self._analysis_active = True
+            self._analysis_state = {
+                "running": True,
+                "filename": video_path.name,
+                "frame": 0,
+                "total": 0,
+                "percent": 0.0,
+                "result_video": None,
+                "error": None,
+                "done": False,
+            }
+        self._push_media_status(state_override="ANALYZING")
+        self._analysis_thread = threading.Thread(
+            target=self._run_analysis_loop,
+            args=(video_path,),
+            name="bittracker-analyze",
+            daemon=True,
+        )
+        self._analysis_thread.start()
+        return {"ok": True, **self._media_status_fields()}
+
+    def stop_analysis(self) -> Dict[str, Any]:
+        self._analysis_stop.set()
+        thread = self._analysis_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+        self._analysis_thread = None
+        return {"ok": True, **self._media_status_fields()}
+
+    def _run_analysis_loop(self, video_path: Path) -> None:
+        # Ensure live loop has exited any active tracker step before we take ownership.
+        with self._engine_step_lock:
+            pass
+
+        tracker = self._tracker
+        assert tracker is not None
+
+        cap = None
+        writer = None
+        out_video_path: Optional[Path] = None
+        writer_size = (0, 0)
+        frame_idx = 0
+        total_frames = 0
+        fps = 30.0
+        ms_ema = 0.0
+        error_msg: Optional[str] = None
+        last_ui_ts = 0.0
+        last_log_ts = time.monotonic()
+
+        try:
+            import cv2  # type: ignore
+
+            cap = cv2.VideoCapture(str(video_path))
+            if not cap.isOpened():
+                raise RuntimeError(f"Could not open video file: {video_path.name}")
+
+            raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            if math.isfinite(raw_fps) and 0.5 <= raw_fps <= 240.0:
+                fps = raw_fps
+            total_frames = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
+
+            with self._media_lock:
+                self._analysis_state["total"] = total_frames
+
+            tracker.clear_trails(reset_tracks=True)
+            with self._status_cond:
+                self._clear_seq += 1
+                self._status_seq += 1
+                self._recent_segments.clear()
+                self._status_cond.notify_all()
+
+            _, res_dir = ensure_media_dirs(self._videos_dir)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            base_out = res_dir / f"{video_path.stem}_analyzed_{stamp}.mp4"
+            log.info("Starting analysis of %s (fps=%.2f, total=%d)", video_path.name, fps, total_frames)
+
+            while not self._analysis_stop.is_set() and not self._stop_event.is_set():
+                ok, bgr = cap.read()
+                if not ok or bgr is None:
+                    break
+
+                gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                h, w = gray.shape[:2]
+                self._frame_height, self._frame_width = h, w
+
+                if writer is None:
+                    writer, out_video_path, writer_size = open_video_writer(base_out, w, h, fps)
+
+                cfg = self.live_config.snapshot()
+                t = frame_idx / fps
+                want_mask = cfg.view_mode == "processed"
+                result: FrameResult = tracker.process(gray, t, cfg, capture_mask=want_mask)
+                frame_idx += 1
+                ms_ema = result.process_ms if ms_ema == 0.0 else (0.85 * ms_ema + 0.15 * result.process_ms)
+
+                base_gray = result.mask if (cfg.view_mode == "processed" and result.mask is not None) else gray
+                canvas = tracker.render_frame(base_gray, None if base_gray is result.mask else bgr, result, cfg)
+
+                out_frame = canvas
+                if (canvas.shape[1], canvas.shape[0]) != writer_size:
+                    out_frame = cv2.resize(canvas, writer_size, interpolation=cv2.INTER_AREA)
+                writer.write(out_frame)
+
+                now = time.monotonic()
+                pct = round(min(100.0, (frame_idx / total_frames) * 100.0), 1) if total_frames > 0 else 0.0
+                with self._media_lock:
+                    self._analysis_state["frame"] = frame_idx
+                    self._analysis_state["percent"] = pct
+
+                encode_interval = 1.0 / float(max(1, cfg.stream_fps))
+                if (now - self._last_encode_ts) >= encode_interval:
+                    with self._frame_cond:
+                        poll_active = (now - self._last_frame_req_ts) < 2.0
+                        http_clients = self._stream_clients + (1 if poll_active else 0)
+                        webrtc_clients = self._webrtc_clients
+                    if cfg.video_enabled and (http_clients > 0 or webrtc_clients > 0):
+                        encoded_bytes = None
+                        if http_clients > 0:
+                            enc_ok, encoded = cv2.imencode(
+                                ".jpg",
+                                canvas,
+                                [int(cv2.IMWRITE_JPEG_QUALITY), int(cfg.jpeg_quality)],
+                            )
+                            if enc_ok:
+                                encoded_bytes = encoded.tobytes()
+                        bgr_copy = canvas.copy() if webrtc_clients > 0 else None
+                        if encoded_bytes is not None or bgr_copy is not None:
+                            self._last_encode_ts = now
+                            with self._frame_cond:
+                                if encoded_bytes is not None:
+                                    self._latest_jpeg = encoded_bytes
+                                    self._jpeg_seq += 1
+                                if bgr_copy is not None:
+                                    self._latest_bgr = bgr_copy
+                                    self._bgr_seq += 1
+                                self._frame_cond.notify_all()
+
+                for tid in result.confirmed_ids:
+                    tr = next((x for x in result.tracks if x.track_id == tid), None)
+                    if tr is not None:
+                        log.info(
+                            "[ANALYZE t=%.3fs] TRACK #%d LOCKED   pos=(%.1f, %.1f)  d=%.1fpx (%dx%d)  circ=%.2f  pol=%s",
+                            t,
+                            tr.track_id,
+                            tr.x,
+                            tr.y,
+                            tr.diameter,
+                            tr.width,
+                            tr.height,
+                            tr.circularity,
+                            tr.polarity,
+                        )
+                for tid in result.expired_ids:
+                    log.info("[ANALYZE t=%.3fs] TRACK #%d ENDED", t, tid)
+
+                if cfg.log_interval > 0 and (now - last_log_ts) >= cfg.log_interval:
+                    last_log_ts = now
+                    summary = " | ".join(
+                        f"#{tr.track_id}({tr.x:.0f},{tr.y:.0f} d={tr.diameter:.1f})"
+                        for tr in result.tracks[:6]
+                    ) or "none"
+                    if len(result.tracks) > 6:
+                        summary += f" (+{len(result.tracks) - 6})"
+                    log.info(
+                        "[ANALYZE] %d/%d (%.1f%%)  t=%.2fs  n=%d  %s  cv=%4.2fms",
+                        frame_idx,
+                        total_frames,
+                        pct,
+                        t,
+                        len(result.tracks),
+                        summary,
+                        ms_ema,
+                    )
+
+                if (now - last_ui_ts) >= 0.08 or (not cfg.video_enabled and result.new_segments):
+                    last_ui_ts = now
+                    status = self._build_status(
+                        overall_state="ANALYZING",
+                        result=result,
+                        tracker=tracker,
+                        cfg=cfg,
+                        fps_ema=1000.0 / max(ms_ema, 0.01),
+                        ms_ema=ms_ema,
+                    )
+                    with self._status_cond:
+                        self._status_seq += 1
+                        if not cfg.video_enabled and self._sse_clients > 0 and result.new_segments:
+                            encoded_segments: list[list[Any]] = []
+                            for seg in result.new_segments:
+                                b, g, r = seg.color_bgr
+                                encoded_segments.append(
+                                    [
+                                        seg.track_id,
+                                        f"#{r:02x}{g:02x}{b:02x}",
+                                        round(seg.x0, 2),
+                                        round(seg.y0, 2),
+                                        round(seg.x1, 2),
+                                        round(seg.y1, 2),
+                                    ]
+                                )
+                            self._recent_segments.append((self._status_seq, encoded_segments))
+                        status["trace_seq"] = self._status_seq
+                        status["clear_seq"] = self._clear_seq
+                        self._latest_status = status
+                        self._status_cond.notify_all()
+
+            if writer is not None:
+                writer.release()
+                writer = None
+
+            if out_video_path is not None:
+                log.info(
+                    "Analysis finished: %s (%d frames, %d tracks) -> %s",
+                    video_path.name,
+                    frame_idx,
+                    tracker.total_confirmed_tracks,
+                    out_video_path.name,
+                )
+        except Exception as exc:
+            error_msg = str(exc)
+            log.warning("Analysis failed for %s: %s", video_path.name, exc)
+        finally:
+            if cap is not None:
+                cap.release()
+            if writer is not None:
+                writer.release()
+            stopped_early = self._analysis_stop.is_set() or self._stop_event.is_set()
+            with self._media_lock:
+                self._analysis_active = False
+                self._analysis_state = {
+                    "running": False,
+                    "filename": video_path.name,
+                    "frame": frame_idx,
+                    "total": total_frames or frame_idx,
+                    "percent": 100.0 if (not stopped_early and error_msg is None and frame_idx > 0) else (
+                        round(min(100.0, (frame_idx / total_frames) * 100.0), 1) if total_frames > 0 else 0.0
+                    ),
+                    "result_video": out_video_path.name if out_video_path else None,
+                    "error": error_msg,
+                    "done": out_video_path is not None and error_msg is None,
+                }
+            self._push_media_status(state_override="ERROR" if error_msg else "IDLE")
+
+    def _build_status(
+        self,
+        overall_state: str,
+        result: FrameResult,
+        tracker: MultiTargetTracker,
+        cfg: TrackerConfig,
+        fps_ema: float,
+        ms_ema: float,
+    ) -> Dict[str, Any]:
+        target_mm = float(cfg.target_diameter_mm)
+        mm_per_px, precision_mm, _ = compute_mm_metrics(
+            target_mm,
+            (tr.diameter for tr in result.tracks),
+        )
+        targets_payload = []
+        for tr in result.tracks:
+            item: Dict[str, Any] = {
+                "id": tr.track_id,
+                "color": tr.color_hex,
+                "state": tr.state,
+                "x": round(tr.x, 2),
+                "y": round(tr.y, 2),
+                "diameter": round(tr.diameter, 1),
+            }
+            if target_mm > 0.0 and tr.diameter > 0.0:
+                t_scale = target_mm / tr.diameter
+                item["mm_per_px"] = round(t_scale, 4)
+                item["x_mm"] = round(tr.x * t_scale, 3)
+                item["y_mm"] = round(tr.y * t_scale, 3)
+            targets_payload.append(item)
+
+        has_af = bool(self._camera.has_autofocus) if self._camera is not None else False
+        status = {
+            "state": overall_state,
+            "active_count": len(result.tracks),
+            "total_tracks": tracker.total_confirmed_tracks,
+            "targets": targets_payload,
+            "process_ms": round(ms_ema, 2),
+            "fps": round(fps_ema, 1),
+            "trace_count": result.trace_count,
+            "frame_width": self._frame_width,
+            "frame_height": self._frame_height,
+            "zoom": round(cfg.zoom, 2),
+            "mm_per_px": round(mm_per_px, 4) if mm_per_px is not None else None,
+            "precision_mm": round(precision_mm, 4) if precision_mm is not None else None,
+            "has_autofocus": has_af,
+            "focus_locked": bool(self._focus_locked or cfg.af_mode == "manual"),
+            "lens_position": self._live_lens_position,
+            "jpeg_seq": self._jpeg_seq,
+            "video_enabled": bool(cfg.video_enabled),
+            "webrtc_available": bool(self._webrtc.available),
+        }
+        status.update(self._media_status_fields())
+        return status
 
     def clear_trace(self, reset_tracks: bool = False) -> None:
+        with self._media_lock:
+            if self._analysis_active:
+                log.info("Ignoring clear_trace while file analysis is running.")
+                return
         if self._tracker is not None:
             self._tracker.clear_trails(reset_tracks=reset_tracks)
             with self._status_cond:
@@ -252,6 +781,10 @@ class TrackerEngine:
             log.info("Persistent trails cleared%s.", " and tracks reset" if reset_tracks else "")
 
     def reset_tracks(self) -> None:
+        with self._media_lock:
+            if self._analysis_active:
+                log.info("Ignoring reset_tracks while file analysis is running.")
+                return
         if self._tracker is not None:
             self._tracker.reset_tracks()
             log.info("Active tracks reset (IDs restarted; drawn trails preserved).")
@@ -335,7 +868,18 @@ class TrackerEngine:
             init_cfg.zoom,
         )
 
+        was_paused = False
         while not self._stop_event.is_set():
+            with self._media_lock:
+                paused = self._source_mode != "live" or self._analysis_active
+            if paused:
+                was_paused = True
+                time.sleep(0.05)
+                continue
+            if was_paused:
+                was_paused = False
+                last_frame_ts = time.monotonic()
+
             cfg = self.live_config.snapshot()
             if int(cfg.fps) != prev_fps:
                 prev_fps = int(cfg.fps)
@@ -357,6 +901,8 @@ class TrackerEngine:
             consecutive_read_errors = 0
 
             self._frame_height, self._frame_width = gray.shape[:2]
+            if self._recorder.is_recording:
+                self._recorder.write(gray, color)
 
             with self._frame_cond:
                 poll_active = (ts - self._last_frame_req_ts) < 2.0
@@ -367,7 +913,12 @@ class TrackerEngine:
             encode_due = cfg.video_enabled and clients > 0 and (ts - self._last_encode_ts) >= encode_interval
             want_mask = encode_due and cfg.view_mode == "processed"
 
-            result: FrameResult = tracker.process(gray, ts, cfg, capture_mask=want_mask)
+            with self._engine_step_lock:
+                with self._media_lock:
+                    if self._source_mode != "live" or self._analysis_active:
+                        was_paused = True
+                        continue
+                result: FrameResult = tracker.process(gray, ts, cfg, capture_mask=want_mask)
             frames += 1
 
             dt = ts - last_frame_ts
@@ -420,29 +971,6 @@ class TrackerEngine:
                             self._bgr_seq += 1
                         self._frame_cond.notify_all()
 
-            target_mm = float(cfg.target_diameter_mm)
-            mm_per_px, precision_mm, measured_d_px = compute_mm_metrics(
-                target_mm,
-                (tr.diameter for tr in result.tracks),
-            )
-
-            targets_payload = []
-            for tr in result.tracks:
-                item: Dict[str, Any] = {
-                    "id": tr.track_id,
-                    "color": tr.color_hex,
-                    "state": tr.state,
-                    "x": round(tr.x, 2),
-                    "y": round(tr.y, 2),
-                    "diameter": round(tr.diameter, 1),
-                }
-                if target_mm > 0.0 and tr.diameter > 0.0:
-                    t_scale = target_mm / tr.diameter
-                    item["mm_per_px"] = round(t_scale, 4)
-                    item["x_mm"] = round(tr.x * t_scale, 3)
-                    item["y_mm"] = round(tr.y * t_scale, 3)
-                targets_payload.append(item)
-
             if any(tr.state == "LOCKED" for tr in result.tracks):
                 overall_state = "TRACKING"
             elif result.tracks:
@@ -456,26 +984,14 @@ class TrackerEngine:
                 if val is not None:
                     self._live_lens_position = round(val, 2)
 
-            status = {
-                "state": overall_state,
-                "active_count": len(result.tracks),
-                "total_tracks": tracker.total_confirmed_tracks,
-                "targets": targets_payload,
-                "process_ms": round(ms_ema, 2),
-                "fps": round(fps_ema, 1),
-                "trace_count": result.trace_count,
-                "frame_width": self._frame_width,
-                "frame_height": self._frame_height,
-                "zoom": round(cfg.zoom, 2),
-                "mm_per_px": round(mm_per_px, 4) if mm_per_px is not None else None,
-                "precision_mm": round(precision_mm, 4) if precision_mm is not None else None,
-                "has_autofocus": bool(camera.has_autofocus),
-                "focus_locked": bool(self._focus_locked or cfg.af_mode == "manual"),
-                "lens_position": self._live_lens_position,
-                "jpeg_seq": self._jpeg_seq,
-                "video_enabled": bool(cfg.video_enabled),
-                "webrtc_available": bool(self._webrtc.available),
-            }
+            status = self._build_status(
+                overall_state=overall_state,
+                result=result,
+                tracker=tracker,
+                cfg=cfg,
+                fps_ema=fps_ema,
+                ms_ema=ms_ema,
+            )
 
             with self._status_cond:
                 self._status_seq += 1

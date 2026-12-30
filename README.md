@@ -16,9 +16,10 @@ Clean, single-responsibility modules inside `bittracker/`:
 - `association.py` — Pure-Python multi-target `TrackManager` (gated cost matching, stable `#ID` assignment, color palette, `min_confirm_frames` noise filtering, track lifecycle)
 - `renderer.py` — Persistent O(1) BGR trail layer + mask composited onto the MJPEG stream (constant render cost regardless of how many points have been drawn)
 - `tracker.py` — Thread-safe `MultiTargetTracker` composing detector, association manager, and persistent renderer
-- `engine.py` — Background capture/tracking loop, demand-driven WebRTC/JPEG encoding (zero encoding when no browser is viewing), and SSH console logging
+- `engine.py` — Background capture/tracking loop, live recording, offline video analysis, demand-driven WebRTC/JPEG encoding, and SSH console logging
+- `media.py` — Local video file storage (`videos/` and `videos/results/`), safe upload/download helpers, and raw `VideoRecorder`
 - `webrtc.py` — In-process `aiortc` WebRTC UDP video streamer (offline host-only ICE, zero-backlog latest-frame delivery)
-- `server.py` — Zero-dependency `ThreadingHTTPServer` serving the offline HTML UI, WebRTC signaling (`/api/webrtc/offer`), `/frame.jpg` fallback, SSE telemetry (`/api/events`), and JSON/CSV API
+- `server.py` — Zero-dependency `ThreadingHTTPServer` serving the offline HTML UI, WebRTC signaling (`/api/webrtc/offer`), `/frame.jpg` fallback, SSE telemetry (`/api/events`), and JSON/video API
 - `__main__.py` — Application entry point and graceful signal handling
 
 ## Quick Start (Raspberry Pi OS / Debian)
@@ -57,9 +58,19 @@ To stop it cleanly (from the same or another SSH session, or as a systemd servic
 
 Every confirmed target gets a stable `#ID` and color, and its drawn trail remains on the video stream even if the target leaves the frame—until you **reload the page** or click **Clear Tracks**.
 
-## Configuration
+## Configuration & Video Workflow
 
-All settings are configured live from the right-side panel in the web interface (zoom/crop, capture FPS, raw vs. postprocessed view, trace-only mode, detection thresholds, filters, target diameter calibration in mm, target symbol / 1 px center dot, trail width, and Camera Module 3 autofocus). Click **Save** in the panel to persist settings to `settings.json`, which is automatically loaded on the next start.
+All settings are configured live from the right-side panel in the web interface (zoom/crop, capture FPS, raw vs. postprocessed view, trace-only mode, detection thresholds, filters, target diameter calibration in mm, target symbol / 1 px center dot, trail width, and Camera Module 3 autofocus). Click **Save** in the panel to persist settings to `settings.json` (and the active named profile), which is automatically loaded on the next start.
+
+Multiple configs (**Configs** panel):
+- Enter a name and click **Save as** to save the current settings as a named profile in `configs/<name>.json`.
+- Switch between saved profiles anytime using the dropdown; delete the selected profile with **Del**.
+
+Workflow with local videos (**Source & Files** panel):
+1. Configure detection/tracking parameters (or select a saved config profile).
+2. In **Live camera** mode, click **Record** / **Stop Rec** to capture raw video locally into `videos/`, or click **Upload video** to send any video file from your browser.
+3. Switch **Source** to **Video file**, select a file, and click **Run** (**Stop** to stop early). The tracker runs frame-by-frame using video timestamps, logs tracking events to the console, and saves the annotated video into `videos/results/`.
+4. Download or delete any source video or analyzed result directly from the panel.
 
 ## Optional: Auto-Start on Boot (systemd)
 
@@ -77,14 +88,23 @@ journalctl -u bittracker -f
 - `GET /frame.jpg` — Single-frame JPEG long-poll (`?after=<seq>`) returning `X-Frame-Seq` (automatic HTTP fallback)
 - `GET /stream.mjpg` — Live MJPEG stream (kept for external viewers)
 - `GET /api/config` / `POST /api/config` — Read or live-update tracking parameters
-- `POST /api/save-settings` — Save current live settings to `settings.json` (auto-loaded on restart)
+- `POST /api/save-settings` — Save current live settings to `settings.json` (and active named profile if selected)
+- `GET /api/configs` — List saved named config profiles and active profile name
+- `POST /api/configs/save` — Save current settings under a named profile (`{"name": "..."}`)
+- `POST /api/configs/select` — Switch to a saved named config profile (`{"name": "..."}`)
+- `POST /api/configs/delete` — Delete a saved named config profile (`{"name": "..."}`)
 - `GET /api/events` — Server-Sent Events (~10 Hz with video on; **every tracked frame at max frequency** when `video_enabled=false`, including new trail segments)
-- `GET /api/trace` — Recorded trace history JSON (`?limit=N` optional)
-- `GET /api/trace.csv` — Download CSV (`track_id,time_s,x_px,y_px,diameter_px`)
-- `POST /api/clear-trace` — Clear drawn trails and trace history
+- `POST /api/clear-trace` — Clear drawn trails
 - `POST /api/reset-tracks` — Reset active track IDs while keeping already-drawn trails
 - `POST /api/autofocus` — Trigger an immediate autofocus scan (Camera Module 3)
 - `POST /api/focus-lock` — Lock current autofocus lens position to manual (`{"locked": true}`) or unlock AF (`{"locked": false}`)
+- `GET /api/videos` — List local source videos and analyzed results plus current source/recording/analysis state
+- `POST /api/videos/upload?name=<filename>` — Stream-upload a raw video file body into `videos/`
+- `GET /api/videos/download?kind=source|result&name=<filename>` — Download a source video or analyzed result video/CSV
+- `POST /api/videos/delete` — Delete a file (`{"name": "...", "kind": "source"|"result"}`)
+- `POST /api/source` — Switch between live camera and video file (`{"mode": "live"|"file", "name": "..."}`)
+- `POST /api/record/start` / `POST /api/record/stop` — Start or stop recording raw video from the live camera
+- `POST /api/analyze/start` / `POST /api/analyze/stop` — Run or stop offline frame-by-frame analysis on a selected video file
 - `GET /api/health` — Health check
 
 ## Unit Tests

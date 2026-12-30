@@ -1,0 +1,10 @@
+{
+  "name": "bittracker",
+  "private": true,
+  "scripts": {
+    "dev": "python3 -u preview_server.py",
+    "start": "python3 -u preview_server.py",
+    "build": "python3 -m py_compile bittracker/*.py preview_server.py tests/*.py",
+    "lint": "python3 -m unittest discover -s tests -v"
+  }
+}

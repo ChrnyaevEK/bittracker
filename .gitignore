@@ -224,4 +224,6 @@ __marimo__/
 
 # bittracker local runtime overrides
 settings.json
+configs/
 config.env
+videos/
