@@ -11,9 +11,9 @@ import sys
 import threading
 
 from . import __version__
-from .config import DEFAULT_SETTINGS_FILE, LiveConfig, TrackerConfig, load_saved_settings
-from .engine import TrackerEngine
-from .server import create_server
+from .core.config import DEFAULT_SETTINGS_FILE, LiveConfig, TrackerConfig, load_saved_settings
+from .runtime.engine import TrackerEngine
+from .web.server import create_server
 
 
 def _detect_local_ips() -> list[str]:

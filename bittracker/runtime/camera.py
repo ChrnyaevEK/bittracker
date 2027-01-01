@@ -6,7 +6,7 @@ import logging
 import time
 from typing import Any, Optional, Tuple
 
-from .config import compute_output_size, compute_scaler_crop, select_sensor_mode
+from ..core.config import compute_output_size, compute_scaler_crop, select_sensor_mode
 
 log = logging.getLogger("bittracker.camera")
 
@@ -24,7 +24,6 @@ class Picamera2Backend:
         flip_h: bool = False,
         flip_v: bool = False,
         af_mode: str = "continuous",
-        af_range: str = "full",
         lens_position: float = 0.0,
         zoom: float = 1.0,
         pan_x: float = 0.5,
@@ -50,7 +49,6 @@ class Picamera2Backend:
             vflip=1 if flip_v else 0,
         )
         self._last_af_mode = af_mode
-        self._last_af_range = af_range
         self._last_lens_position: Optional[float] = float(lens_position) if af_mode == "manual" else None
 
         self._sensor_modes: list[dict[str, Any]] = list(getattr(self._picam2, "sensor_modes", []) or [])
@@ -73,7 +71,7 @@ class Picamera2Backend:
         cam_controls = getattr(self._picam2, "camera_controls", {}) or {}
         self.has_autofocus = "AfMode" in cam_controls
         if self.has_autofocus:
-            self.set_focus(af_mode, af_range, lens_position)
+            self.set_focus(af_mode, lens_position)
         else:
             log.warning("Camera does not advertise AfMode control.")
 
@@ -94,7 +92,7 @@ class Picamera2Backend:
             self._base_height,
             self._fps,
             mode_desc,
-            f"{af_mode}/{af_range}" if self.has_autofocus else "n/a",
+            af_mode if self.has_autofocus else "n/a",
             "yes" if self.has_scaler_crop else "no",
         )
 
@@ -259,7 +257,6 @@ class Picamera2Backend:
             if self.has_autofocus:
                 self.set_focus(
                     self._last_af_mode,
-                    self._last_af_range,
                     self._last_lens_position or 0.0,
                 )
 
@@ -300,7 +297,6 @@ class Picamera2Backend:
                     if self.has_autofocus:
                         self.set_focus(
                             self._last_af_mode,
-                            self._last_af_range,
                             self._last_lens_position or 0.0,
                         )
                 except Exception as restart_exc:
@@ -346,7 +342,7 @@ class Picamera2Backend:
         self._pan_y = float(pan_y)
         return self._apply_scaler_crop_control(zoom, pan_x, pan_y)
 
-    def set_focus(self, af_mode: str, af_range: str, lens_position: float = 0.0) -> bool:
+    def set_focus(self, af_mode: str, lens_position: float = 0.0) -> bool:
         if not self.has_autofocus:
             return False
         controls = self._libcamera.controls
@@ -355,13 +351,7 @@ class Picamera2Backend:
             "auto": controls.AfModeEnum.Auto,
             "manual": controls.AfModeEnum.Manual,
         }
-        range_map = {
-            "full": controls.AfRangeEnum.Full,
-            "macro": controls.AfRangeEnum.Macro,
-            "normal": controls.AfRangeEnum.Normal,
-        }
         mode = (af_mode or "continuous").lower()
-        rng = (af_range or "full").lower()
 
         ctrl: dict[str, object] = {
             "AfMode": mode_map.get(mode, controls.AfModeEnum.Continuous),
@@ -369,7 +359,8 @@ class Picamera2Backend:
         if mode == "manual":
             ctrl["LensPosition"] = max(0.0, min(15.0, float(lens_position)))
         else:
-            ctrl["AfRange"] = range_map.get(rng, controls.AfRangeEnum.Full)
+            if hasattr(controls, "AfRangeEnum"):
+                ctrl["AfRange"] = controls.AfRangeEnum.Full
             if hasattr(controls, "AfSpeedEnum"):
                 ctrl["AfSpeed"] = controls.AfSpeedEnum.Fast
             if mode == "auto" and hasattr(controls, "AfTriggerEnum"):
@@ -378,13 +369,12 @@ class Picamera2Backend:
         try:
             self._picam2.set_controls(ctrl)
             self._last_af_mode = mode
-            self._last_af_range = rng
             if mode == "manual":
                 self._last_lens_position = float(ctrl["LensPosition"])
                 dist = "∞" if self._last_lens_position < 0.05 else f"~{100.0 / self._last_lens_position:.0f}cm"
                 log.info("Focus set: mode=manual, lens=%.2f D (%s)", self._last_lens_position, dist)
             else:
-                log.info("Autofocus set: mode=%s, range=%s, speed=fast", mode, rng)
+                log.info("Autofocus set: mode=%s, speed=fast", mode)
             return True
         except Exception as exc:
             log.warning("Failed to apply focus controls (%s): %s", ctrl, exc)
@@ -406,7 +396,7 @@ class Picamera2Backend:
             log.debug("Unable to read LensPosition metadata on lock: %s", exc)
         pos = fallback_pos if self._last_lens_position is None else self._last_lens_position
         pos = round(max(0.0, min(15.0, float(pos))), 2)
-        ok = self.set_focus("manual", "full", pos)
+        ok = self.set_focus("manual", pos)
         if ok:
             dist = "∞" if pos < 0.05 else f"~{100.0 / pos:.0f}cm"
             log.info("FOCUS LOCKED at %.2f D (%s)", pos, dist)

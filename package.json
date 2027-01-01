@@ -4,7 +4,7 @@
   "scripts": {
     "dev": "python3 -u preview_server.py",
     "start": "python3 -u preview_server.py",
-    "build": "python3 -m py_compile bittracker/*.py preview_server.py tests/*.py",
+    "build": "python3 -m compileall -q bittracker preview_server.py tests",
     "lint": "python3 -m unittest discover -s tests -v"
   }
 }

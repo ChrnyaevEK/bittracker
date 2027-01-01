@@ -14,9 +14,8 @@ from dataclasses import dataclass, field
 import math
 from typing import List, Optional, Sequence, Tuple
 
-from .config import TrackerConfig
-from .filters import MotionFilter2D
-from .kalman import Kalman2D
+from ..core.config import TrackerConfig
+from .filters import Kalman2D, MotionFilter2D
 from .scoring import Candidate
 
 
@@ -253,7 +252,7 @@ class TrackManager:
                     confirmed_ids.append(tr.track_id)
                     self._flush_pending_points(tr, new_segments)
             else:
-                min_step = 0.0 if cfg.trace_scroll else cfg.trace_min_step_px
+                min_step = cfg.trace_min_step_px
                 self._append_confirmed_point(tr, out_x, out_y, min_step, new_segments)
 
         # 4. Mark unmatched tracks as missed; prune expired tracks

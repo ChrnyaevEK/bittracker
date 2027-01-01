@@ -14,7 +14,6 @@ from typing import Any, Optional
 VALID_POLARITIES = ("bright", "dark", "auto")
 VALID_THRESH_MODES = ("adaptive", "fixed")
 VALID_AF_MODES = ("continuous", "auto", "manual")
-VALID_AF_RANGES = ("full", "macro", "normal")
 VALID_VIEW_MODES = ("raw", "processed")
 VALID_MORPH_ORDERS = ("erode_dilate", "dilate_erode")
 VALID_MOTION_FILTER_MODES = ("off", "lowpass", "highpass", "bandpass")
@@ -44,7 +43,6 @@ class TrackerConfig:
 
     # Autofocus (Raspberry Pi Camera Module 3 / IMX708 via Picamera2)
     af_mode: str = "continuous"  # continuous | auto | manual
-    af_range: str = "full"  # full | macro | normal
     lens_position: float = 0.0  # diopters (1 / meters), used when af_mode == "manual"
 
     # Detection (tuned for ~10x10px circular targets whose size may vary)
@@ -86,8 +84,6 @@ class TrackerConfig:
     # Persistent trail & overlays
     trace_width: int = 2  # line thickness in pixels (1..10; 1 = crisp pixel-level trail)
     trace_min_step_px: float = 0.75  # minimum movement before drawing a new trail segment (0 = every move)
-    trace_scroll: bool = False  # waterfall/spectrograph mode: pull old trails downward every frame
-    trace_scroll_px: int = 1  # vertical pixels to shift old trails downward per frame (1..20)
     show_overlay: bool = True
     show_trace: bool = True
     show_target_symbol: bool = True
@@ -116,8 +112,6 @@ class TrackerConfig:
             c.thresh_mode = "adaptive"
         if c.af_mode not in VALID_AF_MODES:
             c.af_mode = "continuous"
-        if c.af_range not in VALID_AF_RANGES:
-            c.af_range = "full"
         if c.view_mode not in VALID_VIEW_MODES:
             c.view_mode = "raw"
         c.lens_position = max(0.0, min(15.0, float(c.lens_position)))
@@ -172,7 +166,6 @@ class TrackerConfig:
 
         c.trace_width = max(1, min(10, int(c.trace_width)))
         c.trace_min_step_px = max(0.0, min(20.0, float(c.trace_min_step_px)))
-        c.trace_scroll_px = max(1, min(20, int(c.trace_scroll_px)))
         c.log_interval = max(0.0, min(60.0, float(c.log_interval)))
         return c
 
@@ -215,8 +208,6 @@ LIVE_CONFIG_KEYS = {
     "measurement_noise",
     "trace_width",
     "trace_min_step_px",
-    "trace_scroll",
-    "trace_scroll_px",
     "show_overlay",
     "show_trace",
     "show_target_symbol",
@@ -230,7 +221,6 @@ LIVE_CONFIG_KEYS = {
     "pan_x",
     "pan_y",
     "af_mode",
-    "af_range",
     "lens_position",
 }
 
@@ -363,6 +353,7 @@ class LiveConfig:
 
 DEFAULT_SETTINGS_FILE = "settings.json"
 DEFAULT_CONFIGS_DIR = Path("configs")
+DEFAULT_PROFILE_NAME = "default"
 _SAFE_CONFIG_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -436,13 +427,21 @@ def resolve_config_path(name: str, configs_dir: str | Path = DEFAULT_CONFIGS_DIR
 
 
 def list_config_profiles(configs_dir: str | Path = DEFAULT_CONFIGS_DIR) -> list[str]:
-    """Return sorted names of saved config profiles."""
+    """Return sorted names of saved config profiles, keeping 'default' first when present."""
     base = Path(configs_dir)
     if not base.is_dir():
         return []
     names = [entry.stem for entry in base.iterdir() if entry.is_file() and entry.suffix.lower() == ".json"]
-    names.sort(key=str.lower)
+    names.sort(key=lambda n: (0 if n == DEFAULT_PROFILE_NAME else 1, n.lower()))
     return names
+
+
+def ensure_default_profile(cfg: TrackerConfig, configs_dir: str | Path = DEFAULT_CONFIGS_DIR) -> str:
+    """Ensure the built-in 'default' profile JSON exists in configs_dir."""
+    path = resolve_config_path(DEFAULT_PROFILE_NAME, configs_dir=configs_dir)
+    if not path.is_file():
+        save_settings(path, cfg)
+    return DEFAULT_PROFILE_NAME
 
 
 def save_config_profile(
@@ -465,8 +464,10 @@ def load_config_profile(name: str, configs_dir: str | Path = DEFAULT_CONFIGS_DIR
 
 
 def delete_config_profile(name: str, configs_dir: str | Path = DEFAULT_CONFIGS_DIR) -> tuple[str, bool]:
-    """Delete a named config profile JSON. Returns (sanitized_name, deleted)."""
+    """Delete a named config profile JSON. The 'default' profile cannot be deleted."""
     path = resolve_config_path(name, configs_dir=configs_dir)
+    if path.stem == DEFAULT_PROFILE_NAME:
+        raise ValueError("Cannot delete default profile")
     if not path.is_file():
         return path.stem, False
     path.unlink()

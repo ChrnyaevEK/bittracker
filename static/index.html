@@ -4,1577 +4,422 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>bittracker</title>
-  <style>
-    html, body { margin: 0; padding: 0; height: 100%; font-family: monospace; font-size: 13px; }
-    .layout { display: flex; height: 100vh; width: 100vw; }
-    .video { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; position: relative; background: #000; }
-    #webrtc-video { width: 100%; height: 100%; object-fit: contain; display: none; background: #000; image-rendering: pixelated; image-rendering: crisp-edges; }
-    #stream-canvas { width: 100%; height: 100%; object-fit: contain; display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
-    #trace-canvas { width: 100%; height: 100%; object-fit: contain; display: none; background: #000; image-rendering: pixelated; image-rendering: crisp-edges; }
-    #stream-fallback { display: none; position: absolute; color: #fff; background: #000; padding: 6px 10px; }
-    #stream-fallback.visible { display: block; }
-    .panel { width: 280px; flex-shrink: 0; overflow-y: auto; border-left: 1px solid #999; padding: 8px; box-sizing: border-box; }
-    fieldset { margin: 0 0 8px 0; padding: 6px; }
-    .row { display: flex; justify-content: space-between; align-items: center; margin: 4px 0; gap: 6px; }
-    .row input[type="number"], .row select { width: 100px; }
-    .row input[type="range"] { width: 110px; }
-    .actions { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-    @media (max-width: 760px) {
-      .layout { flex-direction: column; height: auto; min-height: 100vh; }
-      .video { height: 60vh; }
-      .panel { width: 100%; border-left: 0; border-top: 1px solid #999; }
-    }
-  </style>
+  <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="layout">
-    <main class="video">
-      <video id="webrtc-video" autoplay playsinline muted></video>
-      <canvas id="stream-canvas" width="640" height="480"></canvas>
-      <canvas id="trace-canvas" width="640" height="480"></canvas>
-      <div id="stream-fallback">Stream disconnected — retrying...</div>
-    </main>
+    <div class="main-col">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-name">bittracker</span>
+          <span class="brand-sep" aria-hidden="true">|</span>
+          <span id="state-text" class="state-text">CONNECTING</span>
+        </div>
+        <div class="stats" aria-live="polite">
+          <span class="stat"><span class="stat-label">Active</span><span id="m-active" class="stat-val stat-val-wide">0</span></span>
+          <span class="stat"><span class="stat-label">Seen</span><span id="m-total" class="stat-val stat-val-wide">0</span></span>
+          <span class="stat-divider" aria-hidden="true"></span>
+          <span class="stat"><span class="stat-label">FPS</span><span id="m-fps" class="stat-val">--</span></span>
+          <span class="stat"><span class="stat-label">CV</span><span id="m-cv" class="stat-val">-- ms</span></span>
+          <span class="stat"><span class="stat-label">Pts</span><span id="m-trace" class="stat-val">0</span></span>
+          <span class="stat-divider" aria-hidden="true"></span>
+          <span class="stat"><span class="stat-label">Scale</span><span id="m-scale" class="stat-val">-- mm/px</span></span>
+          <span class="stat"><span class="stat-label">Precision</span><span id="m-precision" class="stat-val">-- mm</span></span>
+          <span id="metric-focus" class="stat hidden"><span class="stat-label">Focus</span><span id="m-focus" class="stat-val">--</span></span>
+          <span class="stat"><span class="stat-label">Cam</span><span id="m-cam" class="stat-val">--</span></span>
+        </div>
+      </header>
 
-    <aside class="panel">
-      <div><strong>bittracker</strong> — <span id="state-text">CONNECTING</span></div>
-      <div class="actions" style="margin-top:6px;">
-        <button id="btn-save" type="button">Save</button>
-        <button id="btn-clear" type="button">Clear Tracks</button>
+      <main class="video">
+        <video id="webrtc-video" autoplay playsinline muted></video>
+        <canvas id="stream-canvas" width="640" height="480"></canvas>
+        <canvas id="trace-canvas" width="640" height="480"></canvas>
+        <canvas id="draw-canvas" width="640" height="480"></canvas>
+        <div id="stream-fallback">Stream disconnected — retrying...</div>
+      </main>
+
+      <footer class="bottombar">
+        <div class="bar-group">
+          <button id="btn-pause" type="button" title="Pause or resume video display (Space)">Pause</button>
+          <span class="bar-sep" aria-hidden="true"></span>
+          <span id="wrap-rec" class="rec-group">
+            <button id="btn-rec" type="button" title="Record live camera stream to a local video file">Record</button>
+            <span id="rec-status">idle</span>
+          </span>
+          <span class="kbd-hint">Space to pause</span>
+        </div>
+        <div class="bar-group">
+          <span class="bar-label">Draw</span>
+          <div class="swatches" role="group" aria-label="Quick drawing colors">
+            <button type="button" class="swatch is-selected" data-color="#ff3b30" style="--swatch:#ff3b30" title="Red" aria-label="Red ink"></button>
+            <button type="button" class="swatch" data-color="#fbbf24" style="--swatch:#fbbf24" title="Amber" aria-label="Amber ink"></button>
+            <button type="button" class="swatch" data-color="#38bdf8" style="--swatch:#38bdf8" title="Cyan" aria-label="Cyan ink"></button>
+            <button type="button" class="swatch" data-color="#f8fafc" style="--swatch:#f8fafc" title="White" aria-label="White ink"></button>
+          </div>
+          <input id="c-draw-color" type="color" value="#ff3b30" title="Custom drawing color" aria-label="Custom drawing color" />
+          <label class="bar-label" for="c-draw-width">Width</label>
+          <input id="c-draw-width" type="number" min="1" max="20" step="1" value="2" title="Brush width in pixels" />
+          <button id="btn-clear-draw" class="btn-danger-ghost" type="button" title="Clear local drawing overlay only">Clear Drawing</button>
+        </div>
+      </footer>
+    </div>
+
+    <aside class="panel" aria-label="Tracker controls">
+      <nav class="tab-bar" role="tablist" aria-label="Control sections">
+        <button type="button" class="tab-btn is-active" role="tab" data-tab="source" aria-selected="true">Source</button>
+        <button type="button" class="tab-btn" role="tab" data-tab="detect" aria-selected="false">Detect</button>
+        <button type="button" class="tab-btn" role="tab" data-tab="track" aria-selected="false">Track</button>
+        <button type="button" class="tab-btn" role="tab" data-tab="camera" aria-selected="false">Camera</button>
+      </nav>
+
+      <div class="panel-scroll">
+        <!-- Source & Files -->
+        <section class="tab-pane" data-pane="source" role="tabpanel">
+          <div class="group">
+            <h2 class="group-title">Input Source</h2>
+            <div class="field-row">
+              <label for="c-source-mode">Mode</label>
+              <select id="c-source-mode">
+                <option value="live">Live camera</option>
+                <option value="sim">Simulation</option>
+                <option value="file">Video file</option>
+              </select>
+            </div>
+            <p class="helper-note">Use live camera or simulation (10×10 moving circle), or pick a video file to analyze offline.</p>
+          </div>
+
+          <div id="wrap-file" class="group hidden">
+            <h2 class="group-title">Source Clip &amp; Analysis</h2>
+            <div class="field">
+              <label class="field-label" for="c-video-select">Selected clip</label>
+              <select id="c-video-select"></select>
+            </div>
+            <div class="btn-row">
+              <button id="btn-analyze" class="btn-primary" type="button">Run</button>
+              <button id="btn-src-dl" type="button">Download</button>
+              <button id="btn-src-del" class="btn-danger-ghost" type="button">Delete</button>
+            </div>
+            <div class="field">
+              <div class="field-head">
+                <span class="field-label">Progress</span>
+                <span id="analyze-status" class="status-inline">idle</span>
+              </div>
+              <div class="progress-track" aria-hidden="true">
+                <div id="analyze-bar" class="progress-fill"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <h2 class="group-title">Upload Video</h2>
+            <div class="inline-pair">
+              <input id="file-upload" type="file" accept="video/*" class="hidden" />
+              <button id="btn-upload" type="button" style="flex:1;">Upload video</button>
+              <span id="upload-status" class="status-inline"></span>
+            </div>
+          </div>
+
+          <div class="group">
+            <h2 class="group-title">Analyzed Results</h2>
+            <div class="field">
+              <label class="field-label" for="c-result-select">Saved output</label>
+              <select id="c-result-select"></select>
+            </div>
+            <div class="btn-row">
+              <button id="btn-res-dl" type="button">Download</button>
+              <button id="btn-res-del" class="btn-danger-ghost" type="button">Delete</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Detection -->
+        <section class="tab-pane hidden" data-pane="detect" role="tabpanel">
+          <div class="group">
+            <h2 class="group-title">Thresholding</h2>
+            <div class="field-grid">
+              <div class="field">
+                <label class="field-label" for="c-polarity">Target polarity</label>
+                <select id="c-polarity">
+                  <option value="bright">Bright</option>
+                  <option value="dark">Dark</option>
+                  <option value="auto">Auto</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-thresh-mode">Method</label>
+                <select id="c-thresh-mode">
+                  <option value="adaptive">Adaptive</option>
+                  <option value="fixed">Fixed</option>
+                </select>
+              </div>
+            </div>
+            <div id="wrap-adaptive" class="field">
+              <div class="field-head">
+                <label class="field-label" for="c-adaptive-c">Sensitivity</label>
+                <span id="v-adaptive-c" class="field-val">18</span>
+              </div>
+              <input id="c-adaptive-c" type="range" min="4" max="60" step="1" />
+            </div>
+            <div id="wrap-fixed" class="field hidden">
+              <div class="field-head">
+                <label class="field-label" for="c-fixed-thresh">Threshold level</label>
+                <span id="v-fixed-thresh" class="field-val">200</span>
+              </div>
+              <input id="c-fixed-thresh" type="range" min="10" max="250" step="1" />
+            </div>
+            <div class="field-grid">
+              <div class="field">
+                <label class="field-label" for="c-blur">Blur</label>
+                <select id="c-blur">
+                  <option value="0">Off</option>
+                  <option value="3">3x3</option>
+                  <option value="5">5x5</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-scale">Detect scale</label>
+                <select id="c-scale">
+                  <option value="1">1.0x</option>
+                  <option value="0.75">0.75x</option>
+                  <option value="0.5">0.5x</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <h2 class="group-title">Morphology</h2>
+            <div class="field-grid">
+              <div class="field">
+                <label class="field-label" for="c-morph-order">Order</label>
+                <select id="c-morph-order">
+                  <option value="erode_dilate">Erode → Dilate</option>
+                  <option value="dilate_erode">Dilate → Erode</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-morph-kernel">Kernel</label>
+                <select id="c-morph-kernel">
+                  <option value="3">3x3</option>
+                  <option value="5">5x5</option>
+                  <option value="7">7x7</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-erode">Erode iters</label>
+                <input id="c-erode" type="number" min="0" max="10" step="1" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-dilate">Dilate iters</label>
+                <input id="c-dilate" type="number" min="0" max="10" step="1" />
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <h2 class="group-title">Target Geometry</h2>
+            <div class="field-grid">
+              <div class="field">
+                <label class="field-label" for="c-min-d">Min Ø (px)</label>
+                <input id="c-min-d" type="number" min="1" max="200" step="0.5" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-max-d">Max Ø (px)</label>
+                <input id="c-max-d" type="number" min="2" max="400" step="1" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-target-mm">Target Ø (mm)</label>
+                <input id="c-target-mm" type="number" min="0" max="1000" step="0.1" placeholder="0 = off" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-min-contrast">Min contrast</label>
+                <input id="c-min-contrast" type="number" min="0" max="200" step="1" />
+              </div>
+            </div>
+            <div class="field">
+              <div class="field-head">
+                <label class="field-label" for="c-circ">Min circularity</label>
+                <span id="v-circ" class="field-val">0.50</span>
+              </div>
+              <input id="c-circ" type="range" min="0" max="0.95" step="0.05" />
+            </div>
+          </div>
+        </section>
+
+        <!-- Tracking & Trail -->
+        <section class="tab-pane hidden" data-pane="track" role="tabpanel">
+          <div class="group">
+            <h2 class="group-title">Association</h2>
+            <div class="field-grid">
+              <div class="field">
+                <label class="field-label" for="c-max-targets">Max targets</label>
+                <input id="c-max-targets" type="number" min="1" max="64" step="1" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-max-jump">Max jump (px)</label>
+                <input id="c-max-jump" type="number" min="10" max="1500" step="10" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-min-confirm">Confirm frames</label>
+                <input id="c-min-confirm" type="number" min="1" max="15" step="1" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-max-miss">Max miss</label>
+                <input id="c-max-miss" type="number" min="1" max="60" step="1" />
+              </div>
+            </div>
+            <div class="toggle-list">
+              <label class="toggle"><input id="c-kalman" type="checkbox" /> Kalman filter</label>
+              <label class="toggle"><input id="c-shape" type="checkbox" /> Shape filter</label>
+            </div>
+          </div>
+
+          <div class="group">
+            <h2 class="group-title">Motion Filter</h2>
+            <div class="field-row">
+              <label for="c-mf-mode">Mode</label>
+              <select id="c-mf-mode">
+                <option value="off">Off</option>
+                <option value="lowpass">Low-pass</option>
+                <option value="highpass">High-pass</option>
+                <option value="bandpass">Band-pass</option>
+              </select>
+            </div>
+            <div class="field-grid">
+              <div id="wrap-mf-low" class="field hidden">
+                <label class="field-label" for="c-mf-low">Low cut (Hz)</label>
+                <input id="c-mf-low" type="number" min="0.05" max="60" step="0.1" />
+              </div>
+              <div id="wrap-mf-high" class="field hidden">
+                <label class="field-label" for="c-mf-high">High cut (Hz)</label>
+                <input id="c-mf-high" type="number" min="0.05" max="60" step="0.1" />
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <h2 class="group-title">Trail &amp; Display</h2>
+            <div class="field-grid">
+              <div class="field">
+                <label class="field-label" for="c-trace-width">Trace width</label>
+                <input id="c-trace-width" type="number" min="1" max="10" step="1" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-trace-step">Min step (px)</label>
+                <input id="c-trace-step" type="number" min="0" max="10" step="0.25" />
+              </div>
+            </div>
+            <div class="toggle-list">
+              <label class="toggle"><input id="c-show-trace" type="checkbox" /> Show trails</label>
+              <label class="toggle"><input id="c-show-target-symbol" type="checkbox" checked /> Target symbol</label>
+              <label class="toggle toggle-full"><input id="c-show-labels" type="checkbox" /> Show labels</label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Camera / Stream / Focus -->
+        <section class="tab-pane hidden" data-pane="camera" role="tabpanel">
+          <div class="group">
+            <h2 class="group-title">Stream</h2>
+            <label class="toggle"><input id="c-video-enabled" type="checkbox" checked /> Video stream enabled</label>
+            <div class="field-row">
+              <label for="c-view-mode">View mode</label>
+              <select id="c-view-mode">
+                <option value="raw">Raw</option>
+                <option value="processed">Postprocessed</option>
+              </select>
+            </div>
+            <div class="field-grid">
+              <div class="field">
+                <label class="field-label" for="c-fps">Capture FPS</label>
+                <input id="c-fps" type="number" min="1" max="120" step="1" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="c-stream-fps">Preview FPS</label>
+                <input id="c-stream-fps" type="number" min="1" max="60" step="1" />
+              </div>
+            </div>
+            <div class="field">
+              <div class="field-head">
+                <label class="field-label" for="c-jpeg-quality">JPEG quality</label>
+                <span id="v-jpeg" class="field-val">75</span>
+              </div>
+              <input id="c-jpeg-quality" type="range" min="25" max="95" step="1" />
+            </div>
+          </div>
+
+          <div class="group">
+            <h2 class="group-title">Zoom &amp; Crop</h2>
+            <div class="field">
+              <div class="field-head">
+                <label class="field-label" for="c-zoom">Zoom</label>
+                <span id="v-zoom" class="field-val">1.00x</span>
+              </div>
+              <input id="c-zoom" type="range" min="1" max="8" step="0.25" />
+            </div>
+            <div class="field">
+              <div class="field-head">
+                <label class="field-label" for="c-pan-x">Pan X</label>
+                <span id="v-pan-x" class="field-val">50%</span>
+              </div>
+              <input id="c-pan-x" type="range" min="0" max="100" step="1" />
+            </div>
+            <div class="field">
+              <div class="field-head">
+                <label class="field-label" for="c-pan-y">Pan Y</label>
+                <span id="v-pan-y" class="field-val">50%</span>
+              </div>
+              <input id="c-pan-y" type="range" min="0" max="100" step="1" />
+            </div>
+            <div class="btn-row">
+              <button id="btn-zoom-reset" type="button">Reset crop</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <h2 class="group-title">Focus</h2>
+            <div class="field-row">
+              <label for="c-af-mode">Mode</label>
+              <select id="c-af-mode">
+                <option value="continuous">Continuous AF</option>
+                <option value="auto">Single AF</option>
+                <option value="manual">Manual</option>
+              </select>
+            </div>
+            <div id="wrap-lens" class="field hidden">
+              <div class="field-head">
+                <label class="field-label" for="c-lens">Lens position</label>
+                <span id="v-lens" class="field-val">0.0 D</span>
+              </div>
+              <input id="c-lens" type="range" min="0" max="15" step="0.1" />
+            </div>
+            <div class="btn-row">
+              <button id="btn-refocus" type="button">Refocus</button>
+              <button id="btn-focus-lock" type="button">Lock Focus</button>
+            </div>
+          </div>
+        </section>
       </div>
 
-      <fieldset>
-        <legend>Configs</legend>
-        <div class="row">
-          <select id="c-config-select" style="width:170px;"></select>
-          <button id="btn-cfg-del" type="button">Del</button>
-        </div>
-        <div class="row" style="margin-bottom:0;">
-          <input id="c-config-name" type="text" placeholder="new config name" style="width:166px;" />
-          <button id="btn-cfg-add" type="button">Save as</button>
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>Status</legend>
-        <div class="row"><span>Active</span><span id="m-active">0</span></div>
-        <div class="row"><span>Seen</span><span id="m-total">0</span></div>
-        <div class="row"><span>FPS</span><span id="m-fps">--</span></div>
-        <div class="row"><span>CV</span><span id="m-cv">-- ms</span></div>
-        <div class="row"><span>Pts</span><span id="m-trace">0</span></div>
-        <div class="row"><span>Scale</span><span id="m-scale">-- mm/px</span></div>
-        <div class="row"><span>Precision</span><span id="m-precision">-- mm</span></div>
-        <div id="metric-focus" class="row" style="display:none;"><span>Focus</span><span id="m-focus">--</span></div>
-        <div class="row"><span>Cam</span><span id="m-cam">--</span></div>
-      </fieldset>
-
-      <fieldset>
-        <legend>Source &amp; Files</legend>
-        <div class="row">
-          <label for="c-source-mode">Source</label>
-          <select id="c-source-mode">
-            <option value="live">Live camera</option>
-            <option value="file">Video file</option>
-          </select>
-        </div>
-        <div id="wrap-rec" class="row">
-          <button id="btn-rec" type="button">Record</button>
-          <span id="rec-status">idle</span>
-        </div>
-        <div id="wrap-file" style="display:none;">
-          <div class="row">
-            <label for="c-video-select">File</label>
-            <select id="c-video-select" style="width:170px;"></select>
+      <div class="panel-foot">
+        <div class="config-bar">
+          <div class="inline-pair">
+            <select id="c-config-select" aria-label="Selected profile"></select>
+            <button id="btn-cfg-del" class="btn-sm btn-danger-ghost" type="button" title="Delete selected profile (default cannot be deleted)">Delete</button>
           </div>
-          <div class="actions" style="margin-top:4px; margin-bottom:2px;">
-            <button id="btn-analyze" type="button">Run</button>
-            <button id="btn-src-dl" type="button">DL</button>
-            <button id="btn-src-del" type="button">Del</button>
+          <div class="inline-pair">
+            <input id="c-config-name" type="text" placeholder="New profile name..." aria-label="New profile name" />
+            <button id="btn-cfg-add" class="btn-sm" type="button" title="Create a new profile from current settings">New</button>
           </div>
-          <div class="row"><span>Progress</span><span id="analyze-status">idle</span></div>
+          <div class="panel-actions">
+            <button id="btn-save" class="btn-primary" type="button" title="Save current settings to the selected profile">Save</button>
+            <button id="btn-clear" class="btn-danger-ghost" type="button" title="Clear target trails and reset track IDs">Clear Tracks</button>
+          </div>
         </div>
-        <div class="row" style="margin-top:6px;">
-          <input id="file-upload" type="file" accept="video/*" style="display:none;" />
-          <button id="btn-upload" type="button">Upload video</button>
-          <span id="upload-status"></span>
-        </div>
-        <div class="row" style="margin-top:6px;">
-          <label for="c-result-select">Result</label>
-          <select id="c-result-select" style="width:170px;"></select>
-        </div>
-        <div class="actions" style="margin-top:4px; margin-bottom:0;">
-          <button id="btn-res-dl" type="button">Download</button>
-          <button id="btn-res-del" type="button">Delete</button>
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>Zoom / Crop</legend>
-        <div class="row">
-          <label for="c-zoom">Zoom (<span id="v-zoom">1.00x</span>)</label>
-          <input id="c-zoom" type="range" min="1" max="8" step="0.25" />
-        </div>
-        <div class="row">
-          <label for="c-pan-x">Pan X (<span id="v-pan-x">50%</span>)</label>
-          <input id="c-pan-x" type="range" min="0" max="100" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-pan-y">Pan Y (<span id="v-pan-y">50%</span>)</label>
-          <input id="c-pan-y" type="range" min="0" max="100" step="1" />
-        </div>
-        <div class="actions" style="margin-top:6px; margin-bottom:0;">
-          <button id="btn-zoom-reset" type="button">Reset</button>
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>Detection</legend>
-        <div class="row">
-          <label for="c-polarity">Target</label>
-          <select id="c-polarity">
-            <option value="bright">Bright</option>
-            <option value="dark">Dark</option>
-            <option value="auto">Auto</option>
-          </select>
-        </div>
-        <div class="row">
-          <label for="c-thresh-mode">Thresh</label>
-          <select id="c-thresh-mode">
-            <option value="adaptive">Adaptive</option>
-            <option value="fixed">Fixed</option>
-          </select>
-        </div>
-        <div id="wrap-adaptive" class="row">
-          <label for="c-adaptive-c">Sens (<span id="v-adaptive-c">18</span>)</label>
-          <input id="c-adaptive-c" type="range" min="4" max="60" step="1" />
-        </div>
-        <div id="wrap-fixed" class="row" style="display:none;">
-          <label for="c-fixed-thresh">Level (<span id="v-fixed-thresh">200</span>)</label>
-          <input id="c-fixed-thresh" type="range" min="10" max="250" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-blur">Blur</label>
-          <select id="c-blur">
-            <option value="0">Off</option>
-            <option value="3">3x3</option>
-            <option value="5">5x5</option>
-          </select>
-        </div>
-        <div class="row">
-          <label for="c-morph-order">Morph</label>
-          <select id="c-morph-order">
-            <option value="erode_dilate">Erode → Dilate</option>
-            <option value="dilate_erode">Dilate → Erode</option>
-          </select>
-        </div>
-        <div class="row">
-          <label for="c-morph-kernel">Kernel</label>
-          <select id="c-morph-kernel">
-            <option value="3">3x3</option>
-            <option value="5">5x5</option>
-            <option value="7">7x7</option>
-          </select>
-        </div>
-        <div class="row">
-          <label for="c-erode">Erode</label>
-          <input id="c-erode" type="number" min="0" max="10" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-dilate">Dilate</label>
-          <input id="c-dilate" type="number" min="0" max="10" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-min-d">Min Ø (px)</label>
-          <input id="c-min-d" type="number" min="1" max="200" step="0.5" />
-        </div>
-        <div class="row">
-          <label for="c-max-d">Max Ø (px)</label>
-          <input id="c-max-d" type="number" min="2" max="400" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-target-mm">Target Ø (mm)</label>
-          <input id="c-target-mm" type="number" min="0" max="1000" step="0.1" placeholder="0 = off" />
-        </div>
-        <div class="row">
-          <label for="c-circ">Circ (<span id="v-circ">0.50</span>)</label>
-          <input id="c-circ" type="range" min="0" max="0.95" step="0.05" />
-        </div>
-        <div class="row">
-          <label for="c-min-contrast">Min contrast</label>
-          <input id="c-min-contrast" type="number" min="0" max="200" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-scale">Scale</label>
-          <select id="c-scale">
-            <option value="1">1.0x</option>
-            <option value="0.75">0.75x</option>
-            <option value="0.5">0.5x</option>
-          </select>
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>Tracking &amp; Trail</legend>
-        <div class="row">
-          <label for="c-max-targets">Max targets</label>
-          <input id="c-max-targets" type="number" min="1" max="64" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-min-confirm">Confirm frames</label>
-          <input id="c-min-confirm" type="number" min="1" max="15" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-max-miss">Max miss</label>
-          <input id="c-max-miss" type="number" min="1" max="60" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-max-jump">Jump (px)</label>
-          <input id="c-max-jump" type="number" min="10" max="1500" step="10" />
-        </div>
-        <div class="row">
-          <label for="c-trace-width">Trace width</label>
-          <input id="c-trace-width" type="number" min="1" max="10" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-trace-step">Min step (px)</label>
-          <input id="c-trace-step" type="number" min="0" max="10" step="0.25" />
-        </div>
-        <div><label><input id="c-kalman" type="checkbox" /> Kalman filter</label></div>
-        <div class="row">
-          <label for="c-mf-mode">Motion filter</label>
-          <select id="c-mf-mode">
-            <option value="off">Off</option>
-            <option value="lowpass">Low-pass</option>
-            <option value="highpass">High-pass</option>
-            <option value="bandpass">Band-pass</option>
-          </select>
-        </div>
-        <div id="wrap-mf-low" class="row" style="display:none;">
-          <label for="c-mf-low">Low cut (Hz)</label>
-          <input id="c-mf-low" type="number" min="0.05" max="60" step="0.1" />
-        </div>
-        <div id="wrap-mf-high" class="row" style="display:none;">
-          <label for="c-mf-high">High cut (Hz)</label>
-          <input id="c-mf-high" type="number" min="0.05" max="60" step="0.1" />
-        </div>
-        <div><label><input id="c-shape" type="checkbox" /> Shape filter</label></div>
-        <div><label><input id="c-show-trace" type="checkbox" /> Show trails</label></div>
-        <div><label><input id="c-trace-scroll" type="checkbox" /> Scroll trace</label></div>
-        <div class="row">
-          <label for="c-trace-scroll-px">Scroll (px/f)</label>
-          <input id="c-trace-scroll-px" type="number" min="1" max="20" step="1" />
-        </div>
-        <div><label><input id="c-show-target-symbol" type="checkbox" checked /> Target symbol</label></div>
-        <div><label><input id="c-show-labels" type="checkbox" /> Show labels</label></div>
-      </fieldset>
-
-      <fieldset>
-        <legend>Stream</legend>
-        <div><label><input id="c-video-enabled" type="checkbox" checked /> Video stream</label></div>
-        <div class="row">
-          <label for="c-view-mode">View</label>
-          <select id="c-view-mode">
-            <option value="raw">Raw</option>
-            <option value="processed">Postprocessed</option>
-          </select>
-        </div>
-        <div class="row">
-          <label for="c-fps">Capture FPS</label>
-          <input id="c-fps" type="number" min="1" max="120" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-stream-fps">Preview FPS</label>
-          <input id="c-stream-fps" type="number" min="1" max="60" step="1" />
-        </div>
-        <div class="row">
-          <label for="c-jpeg-quality">JPEG (<span id="v-jpeg">75</span>)</label>
-          <input id="c-jpeg-quality" type="range" min="25" max="95" step="1" />
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend>Focus</legend>
-        <div class="row">
-          <label for="c-af-mode">Mode</label>
-          <select id="c-af-mode">
-            <option value="continuous">Continuous AF</option>
-            <option value="auto">Single AF</option>
-            <option value="manual">Manual</option>
-          </select>
-        </div>
-        <div id="wrap-af-range" class="row">
-          <label for="c-af-range">Range</label>
-          <select id="c-af-range">
-            <option value="full">Full</option>
-            <option value="macro">Macro</option>
-            <option value="normal">Normal</option>
-          </select>
-        </div>
-        <div id="wrap-lens" class="row" style="display:none;">
-          <label for="c-lens">Lens</label>
-          <input id="c-lens" type="range" min="0" max="15" step="0.1" />
-        </div>
-        <div id="wrap-lens-val" class="row" style="display:none;">
-          <span>Position</span>
-          <span id="v-lens">0.0 D</span>
-        </div>
-        <div class="actions" style="margin-top:6px; margin-bottom:0;">
-          <button id="btn-refocus" type="button">Refocus</button>
-          <button id="btn-focus-lock" type="button">Lock Focus</button>
-        </div>
-      </fieldset>
+      </div>
     </aside>
   </div>
 
-  <script>
-    (function () {
-      "use strict";
-
-      const el = (id) => document.getElementById(id);
-
-      const webrtcVideo = el("webrtc-video");
-      const streamCanvas = el("stream-canvas");
-      const streamCtx = streamCanvas.getContext("2d", { alpha: false });
-      streamCtx.imageSmoothingEnabled = false;
-      const traceCanvas = el("trace-canvas");
-      const traceCtx = traceCanvas.getContext("2d");
-      traceCtx.imageSmoothingEnabled = false;
-      const trailCanvas = document.createElement("canvas");
-      trailCanvas.width = traceCanvas.width;
-      trailCanvas.height = traceCanvas.height;
-      const trailCtx = trailCanvas.getContext("2d");
-      trailCtx.imageSmoothingEnabled = false;
-      const shiftCanvas = document.createElement("canvas");
-      shiftCanvas.width = traceCanvas.width;
-      shiftCanvas.height = traceCanvas.height;
-      const shiftCtx = shiftCanvas.getContext("2d");
-      shiftCtx.imageSmoothingEnabled = false;
-
-      const streamFallback = el("stream-fallback");
-      const stateText = el("state-text");
-      const btnSave = el("btn-save");
-      const btnFocusLock = el("btn-focus-lock");
-      let focusLocked = false;
-      let videoEnabled = true;
-      let webrtcSupported = typeof RTCPeerConnection === "function";
-      let webrtcPC = null;
-      let webrtcActive = false;
-      let webrtcConnecting = false;
-      let webrtcConnectTimer = null;
-      let webrtcRetryTimer = null;
-      let webrtcLastFrameTs = 0;
-      let webrtcLastVideoTime = -1;
-      let webrtcGen = 0;
-      let frameLoopGen = 0;
-      let frameLoopActive = false;
-      let frameSeq = -1;
-      let frameAbort = null;
-      let lastFrameAttemptTs = 0;
-      let consecutiveFrameErrors = 0;
-      let traceRafId = null;
-      let latestTargets = [];
-      let sseSource = null;
-      let lastSseTs = 0;
-      let saveTimer = null;
-
-      const metrics = {
-        active: el("m-active"),
-        total: el("m-total"),
-        fps: el("m-fps"),
-        cv: el("m-cv"),
-        trace: el("m-trace"),
-        scale: el("m-scale"),
-        precision: el("m-precision"),
-        focusWrap: el("metric-focus"),
-        focus: el("m-focus"),
-        cam: el("m-cam"),
-      };
-
-      const inputs = {
-        zoom: el("c-zoom"),
-        pan_x: el("c-pan-x"),
-        pan_y: el("c-pan-y"),
-        polarity: el("c-polarity"),
-        thresh_mode: el("c-thresh-mode"),
-        adaptive_c: el("c-adaptive-c"),
-        fixed_threshold: el("c-fixed-thresh"),
-        blur_ksize: el("c-blur"),
-        morph_order: el("c-morph-order"),
-        morph_kernel: el("c-morph-kernel"),
-        erode_iters: el("c-erode"),
-        dilate_iters: el("c-dilate"),
-        min_diameter: el("c-min-d"),
-        max_diameter: el("c-max-d"),
-        target_diameter_mm: el("c-target-mm"),
-        min_circularity: el("c-circ"),
-        min_contrast: el("c-min-contrast"),
-        detect_scale: el("c-scale"),
-        max_targets: el("c-max-targets"),
-        min_confirm_frames: el("c-min-confirm"),
-        max_miss_frames: el("c-max-miss"),
-        max_jump_px: el("c-max-jump"),
-        trace_width: el("c-trace-width"),
-        trace_min_step_px: el("c-trace-step"),
-        kalman_enabled: el("c-kalman"),
-        motion_filter_mode: el("c-mf-mode"),
-        motion_filter_low_hz: el("c-mf-low"),
-        motion_filter_high_hz: el("c-mf-high"),
-        shape_filter: el("c-shape"),
-        show_trace: el("c-show-trace"),
-        trace_scroll: el("c-trace-scroll"),
-        trace_scroll_px: el("c-trace-scroll-px"),
-        show_target_symbol: el("c-show-target-symbol"),
-        show_labels: el("c-show-labels"),
-        fps: el("c-fps"),
-        video_enabled: el("c-video-enabled"),
-        view_mode: el("c-view-mode"),
-        stream_fps: el("c-stream-fps"),
-        jpeg_quality: el("c-jpeg-quality"),
-        af_mode: el("c-af-mode"),
-        af_range: el("c-af-range"),
-        lens_position: el("c-lens"),
-      };
-
-      const wrapAdaptive = el("wrap-adaptive");
-      const wrapFixed = el("wrap-fixed");
-      const wrapMfLow = el("wrap-mf-low");
-      const wrapMfHigh = el("wrap-mf-high");
-      const wrapAfRange = el("wrap-af-range");
-      const wrapLens = el("wrap-lens");
-      const wrapLensVal = el("wrap-lens-val");
-      const valZoom = el("v-zoom");
-      const valPanX = el("v-pan-x");
-      const valPanY = el("v-pan-y");
-      const valAdaptive = el("v-adaptive-c");
-      const valFixed = el("v-fixed-thresh");
-      const valCirc = el("v-circ");
-      const valJpeg = el("v-jpeg");
-      const valLens = el("v-lens");
-
-      const sourceModeSel = el("c-source-mode");
-      const wrapRec = el("wrap-rec");
-      const btnRec = el("btn-rec");
-      const recStatus = el("rec-status");
-      const wrapFile = el("wrap-file");
-      const videoSelect = el("c-video-select");
-      const btnAnalyze = el("btn-analyze");
-      const btnSrcDl = el("btn-src-dl");
-      const btnSrcDel = el("btn-src-del");
-      const analyzeStatus = el("analyze-status");
-      const fileUpload = el("file-upload");
-      const btnUpload = el("btn-upload");
-      const uploadStatus = el("upload-status");
-      const resultSelect = el("c-result-select");
-      const btnResDl = el("btn-res-dl");
-      const btnResDel = el("btn-res-del");
-      let sourceMode = "live";
-      let isRecording = false;
-      let lastRecFile = null;
-      let isAnalyzing = false;
-      let lastResultFile = null;
-      const configSelect = el("c-config-select");
-      const configNameInput = el("c-config-name");
-      const btnCfgAdd = el("btn-cfg-add");
-      const btnCfgDel = el("btn-cfg-del");
-      let activeConfigName = "";
-      let uploadMsgTimer = null;
-
-      function clearTraceCanvas() {
-        trailCtx.imageSmoothingEnabled = false;
-        traceCtx.imageSmoothingEnabled = false;
-        shiftCtx.imageSmoothingEnabled = false;
-        trailCtx.fillStyle = "#000";
-        trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
-        traceCtx.fillStyle = "#000";
-        traceCtx.fillRect(0, 0, traceCanvas.width, traceCanvas.height);
-        shiftCtx.fillStyle = "#000";
-        shiftCtx.fillRect(0, 0, shiftCanvas.width, shiftCanvas.height);
-      }
-
-      function ensureCanvasSize(w, h) {
-        if (!w || !h) return;
-        if (traceCanvas.width !== w || traceCanvas.height !== h) {
-          traceCanvas.width = w;
-          traceCanvas.height = h;
-          trailCanvas.width = w;
-          trailCanvas.height = h;
-          shiftCanvas.width = w;
-          shiftCanvas.height = h;
-          clearTraceCanvas();
-        }
-      }
-
-      function stopFrameLoop() {
-        frameLoopGen += 1;
-        frameLoopActive = false;
-        if (frameAbort) {
-          frameAbort.abort();
-          frameAbort = null;
-        }
-        streamFallback.classList.remove("visible");
-      }
-
-      function sleepMs(ms) {
-        return new Promise((resolve) => setTimeout(resolve, ms));
-      }
-
-      function withTimeout(promise, ms, label) {
-        return new Promise((resolve, reject) => {
-          const id = setTimeout(() => reject(new Error(label + " timeout")), ms);
-          promise.then(
-            (v) => { clearTimeout(id); resolve(v); },
-            (e) => { clearTimeout(id); reject(e); }
-          );
-        });
-      }
-
-      function drawVideoSource(src, w, h) {
-        if (streamCanvas.width !== w || streamCanvas.height !== h) {
-          streamCanvas.width = w;
-          streamCanvas.height = h;
-          streamCtx.imageSmoothingEnabled = false;
-        }
-        streamCtx.drawImage(src, 0, 0);
-      }
-
-      async function decodeAndDrawBlob(blob, gen) {
-        if (typeof createImageBitmap === "function") {
-          const bitmap = await withTimeout(createImageBitmap(blob), 1500, "bitmap decode");
-          try {
-            if (gen === frameLoopGen && videoEnabled) {
-              drawVideoSource(bitmap, bitmap.width, bitmap.height);
-            }
-          } finally {
-            bitmap.close();
-          }
-          return;
-        }
-
-        // Fallback for older browsers without createImageBitmap (strictly timed).
-        const url = URL.createObjectURL(blob);
-        try {
-          await withTimeout(
-            new Promise((resolve, reject) => {
-              const img = new Image();
-              img.onload = () => {
-                if (gen === frameLoopGen && videoEnabled) {
-                  drawVideoSource(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
-                }
-                resolve();
-              };
-              img.onerror = () => reject(new Error("img decode failed"));
-              img.src = url;
-            }),
-            1500,
-            "img decode"
-          );
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      }
-
-      async function startFrameLoop(forceRestart) {
-        if (forceRestart) {
-          stopFrameLoop();
-          frameSeq = -1;
-        } else if (frameLoopActive || !videoEnabled) {
-          return;
-        }
-        if (!videoEnabled) return;
-
-        const gen = ++frameLoopGen;
-        frameLoopActive = true;
-        consecutiveFrameErrors = 0;
-
-        while (gen === frameLoopGen && videoEnabled) {
-          lastFrameAttemptTs = Date.now();
-          const controller = new AbortController();
-          frameAbort = controller;
-          // Keep timeout armed through BOTH headers fetch AND body blob() read.
-          const timeoutId = setTimeout(() => controller.abort(), 2500);
-          try {
-            const res = await fetch("/frame.jpg?after=" + frameSeq, {
-              cache: "no-store",
-              signal: controller.signal,
-            });
-            if (gen !== frameLoopGen || !videoEnabled) {
-              clearTimeout(timeoutId);
-              break;
-            }
-
-            if (res.status === 204) {
-              clearTimeout(timeoutId);
-              consecutiveFrameErrors = 0;
-              await sleepMs(20);
-              continue;
-            }
-            if (!res.ok) {
-              clearTimeout(timeoutId);
-              throw new Error("HTTP " + res.status);
-            }
-
-            const seqHeader = res.headers.get("X-Frame-Seq");
-            const blob = await res.blob();
-            clearTimeout(timeoutId);
-            if (gen !== frameLoopGen || !videoEnabled) break;
-
-            if (seqHeader !== null) {
-              const parsed = Number(seqHeader);
-              if (Number.isFinite(parsed)) frameSeq = parsed;
-            }
-
-            await decodeAndDrawBlob(blob, gen);
-            if (gen !== frameLoopGen || !videoEnabled) break;
-
-            consecutiveFrameErrors = 0;
-            streamFallback.classList.remove("visible");
-          } catch (err) {
-            clearTimeout(timeoutId);
-            if (gen !== frameLoopGen || !videoEnabled) break;
-            frameSeq = -1; // next retry pulls newest frame immediately
-            consecutiveFrameErrors += 1;
-            if (consecutiveFrameErrors >= 2) {
-              streamFallback.classList.add("visible");
-            }
-            await sleepMs(Math.min(800, 100 * consecutiveFrameErrors));
-          } finally {
-            if (frameAbort === controller) frameAbort = null;
-          }
-        }
-        if (gen === frameLoopGen) frameLoopActive = false;
-      }
-
-      function stopWebRTC(clearRetry) {
-        webrtcGen += 1;
-        webrtcActive = false;
-        webrtcConnecting = false;
-        if (webrtcConnectTimer) {
-          clearTimeout(webrtcConnectTimer);
-          webrtcConnectTimer = null;
-        }
-        if (clearRetry && webrtcRetryTimer) {
-          clearTimeout(webrtcRetryTimer);
-          webrtcRetryTimer = null;
-        }
-        if (webrtcPC) {
-          try { webrtcPC.close(); } catch {}
-          webrtcPC = null;
-        }
-        webrtcVideo.srcObject = null;
-        webrtcVideo.style.display = "none";
-      }
-
-      function scheduleWebRTCRetry(delayMs) {
-        if (!videoEnabled || !webrtcSupported || webrtcRetryTimer) return;
-        webrtcRetryTimer = setTimeout(() => {
-          webrtcRetryTimer = null;
-          if (videoEnabled && webrtcSupported && !webrtcActive && !webrtcConnecting) {
-            startWebRTC();
-          }
-        }, delayMs);
-      }
-
-      function trackWebRTCVideoFrame(gen) {
-        if (typeof webrtcVideo.requestVideoFrameCallback !== "function") return;
-        const onFrame = () => {
-          if (gen !== webrtcGen || !webrtcActive) return;
-          webrtcLastFrameTs = Date.now();
-          webrtcVideo.requestVideoFrameCallback(onFrame);
-        };
-        webrtcVideo.requestVideoFrameCallback(onFrame);
-      }
-
-      function waitForIceComplete(pc, timeoutMs) {
-        if (pc.iceGatheringState === "complete") return Promise.resolve();
-        return new Promise((resolve) => {
-          const timer = setTimeout(resolve, timeoutMs);
-          const check = () => {
-            if (pc.iceGatheringState === "complete") {
-              clearTimeout(timer);
-              pc.removeEventListener("icegatheringstatechange", check);
-              resolve();
-            }
-          };
-          pc.addEventListener("icegatheringstatechange", check);
-        });
-      }
-
-      async function startWebRTC() {
-        if (!videoEnabled || !webrtcSupported || webrtcActive || webrtcConnecting) return;
-        if (webrtcRetryTimer) {
-          clearTimeout(webrtcRetryTimer);
-          webrtcRetryTimer = null;
-        }
-
-        const gen = ++webrtcGen;
-        webrtcConnecting = true;
-        const pc = new RTCPeerConnection({ iceServers: [] });
-        webrtcPC = pc;
-
-        // If UDP ICE cannot connect (e.g., SSH port forward), stay smoothly on /frame.jpg.
-        webrtcConnectTimer = setTimeout(() => {
-          if (gen !== webrtcGen || webrtcActive) return;
-          stopWebRTC(false);
-          if (videoEnabled) startFrameLoop(false);
-          scheduleWebRTCRetry(10000);
-        }, 4000);
-
-        pc.ontrack = (ev) => {
-          if (gen !== webrtcGen || !videoEnabled) return;
-          const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
-          webrtcVideo.srcObject = stream;
-          webrtcVideo.play().catch(() => {});
-        };
-
-        pc.onconnectionstatechange = () => {
-          if (gen !== webrtcGen) return;
-          const st = pc.connectionState;
-          if (st === "connected") {
-            if (webrtcConnectTimer) {
-              clearTimeout(webrtcConnectTimer);
-              webrtcConnectTimer = null;
-            }
-            webrtcConnecting = false;
-            webrtcActive = true;
-            webrtcLastFrameTs = Date.now();
-            webrtcLastVideoTime = webrtcVideo.currentTime || 0;
-            stopFrameLoop();
-            streamCanvas.style.display = "none";
-            traceCanvas.style.display = "none";
-            webrtcVideo.style.display = "block";
-            streamFallback.classList.remove("visible");
-            trackWebRTCVideoFrame(gen);
-          } else if (st === "failed" || st === "closed") {
-            stopWebRTC(false);
-            if (videoEnabled) {
-              streamCanvas.style.display = "block";
-              startFrameLoop(false);
-              scheduleWebRTCRetry(3500);
-            }
-          }
-        };
-
-        try {
-          pc.addTransceiver("video", { direction: "recvonly" });
-          const offer = await pc.createOffer();
-          if (gen !== webrtcGen || !videoEnabled) {
-            pc.close();
-            return;
-          }
-          await pc.setLocalDescription(offer);
-          await waitForIceComplete(pc, 2000);
-          if (gen !== webrtcGen || !videoEnabled) {
-            pc.close();
-            return;
-          }
-
-          const res = await fetch("/api/webrtc/offer", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type }),
-          });
-          if (gen !== webrtcGen || !videoEnabled) {
-            pc.close();
-            return;
-          }
-          if (res.status === 503) {
-            // Server does not have aiortc installed — use /frame.jpg permanently for this session.
-            webrtcSupported = false;
-            stopWebRTC(true);
-            return;
-          }
-          if (res.status === 204 || !res.ok) {
-            throw new Error("offer HTTP " + res.status);
-          }
-          const answer = await res.json();
-          if (gen !== webrtcGen || !videoEnabled) {
-            pc.close();
-            return;
-          }
-          await pc.setRemoteDescription(answer);
-        } catch {
-          if (gen !== webrtcGen) return;
-          stopWebRTC(false);
-          if (videoEnabled) {
-            streamCanvas.style.display = "block";
-            startFrameLoop(false);
-            scheduleWebRTCRetry(6000);
-          }
-        }
-      }
-
-      function applyVideoMode(enabled) {
-        const next = Boolean(enabled);
-        videoEnabled = next;
-        if (videoEnabled) {
-          traceCanvas.style.display = "none";
-          if (!webrtcActive) {
-            streamCanvas.style.display = "block";
-            startFrameLoop(false);
-          }
-          startWebRTC();
-        } else {
-          stopWebRTC(true);
-          stopFrameLoop();
-          streamCanvas.style.display = "none";
-          traceCanvas.style.display = "block";
-          scheduleTraceDraw();
-        }
-      }
-
-      function formatLens(d) {
-        const val = Number(d ?? 0);
-        if (val < 0.05) return val.toFixed(1) + " D (inf)";
-        return val.toFixed(1) + " D (~" + Math.round(100 / val) + " cm)";
-      }
-
-      function syncFocusLockButton(locked) {
-        focusLocked = Boolean(locked);
-        btnFocusLock.textContent = focusLocked ? "Unlock AF" : "Lock Focus";
-      }
-
-      function drawTraceFrame() {
-        traceRafId = null;
-        traceCtx.drawImage(trailCanvas, 0, 0);
-        if (!Array.isArray(latestTargets) || latestTargets.length === 0) return;
-
-        const showSymbol = inputs.show_target_symbol.checked;
-        const showLabels = inputs.show_labels.checked;
-        if (showLabels) traceCtx.font = "11px monospace";
-
-        for (const t of latestTargets) {
-          const col = t.color || "#6ef05f";
-          if (showSymbol) {
-            const r = Math.max(2, (t.diameter || 2) * 0.5);
-            traceCtx.strokeStyle = col;
-            traceCtx.lineWidth = 1;
-            traceCtx.beginPath();
-            traceCtx.arc(t.x, t.y, r, 0, Math.PI * 2);
-            traceCtx.stroke();
-            traceCtx.beginPath();
-            traceCtx.moveTo(t.x - r - 3, t.y);
-            traceCtx.lineTo(t.x + r + 3, t.y);
-            traceCtx.moveTo(t.x, t.y - r - 3);
-            traceCtx.lineTo(t.x, t.y + r + 3);
-            traceCtx.stroke();
-            if (showLabels) {
-              traceCtx.fillStyle = col;
-              traceCtx.fillText("#" + t.id, t.x + r + 4, t.y - 2);
-            }
-          } else {
-            const px = Math.round(t.x);
-            const py = Math.round(t.y);
-            traceCtx.fillStyle = col;
-            traceCtx.fillRect(px, py, 1, 1);
-            if (showLabels) {
-              traceCtx.fillText("#" + t.id, px + 3, py - 2);
-            }
-          }
-        }
-      }
-
-      function scheduleTraceDraw() {
-        if (traceRafId !== null) return;
-        traceRafId = requestAnimationFrame(drawTraceFrame);
-      }
-
-      function renderTraceOnly(s) {
-        ensureCanvasSize(s.frame_width, s.frame_height);
-        if (s.cleared) clearTraceCanvas();
-
-        const width = Math.max(1, Number(inputs.trace_width.value || 1));
-        const scrollDy = (inputs.show_trace.checked && inputs.trace_scroll.checked)
-          ? Math.max(1, Math.min(trailCanvas.height, Math.round(Number(inputs.trace_scroll_px.value || 1))))
-          : 0;
-        if (scrollDy > 0) {
-          shiftCtx.drawImage(trailCanvas, 0, 0);
-          trailCtx.fillStyle = "#000";
-          trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
-          if (scrollDy < trailCanvas.height) {
-            trailCtx.drawImage(shiftCanvas, 0, scrollDy);
-          }
-        }
-        if (Array.isArray(s.seg) && s.seg.length > 0 && inputs.show_trace.checked) {
-          trailCtx.lineWidth = width;
-          trailCtx.lineCap = width === 1 ? "butt" : "round";
-          for (const seg of s.seg) {
-            const sy0 = seg[3] + scrollDy;
-            if (width === 1) {
-              const x0 = Math.round(seg[2]);
-              const y0 = Math.round(sy0);
-              const x1 = Math.round(seg[4]);
-              const y1 = Math.round(seg[5]);
-              trailCtx.fillStyle = seg[1];
-              if (x0 === x1 && y0 === y1) {
-                trailCtx.fillRect(x0, y0, 1, 1);
-              } else {
-                trailCtx.strokeStyle = seg[1];
-                trailCtx.beginPath();
-                trailCtx.moveTo(x0 + 0.5, y0 + 0.5);
-                trailCtx.lineTo(x1 + 0.5, y1 + 0.5);
-                trailCtx.stroke();
-              }
-            } else {
-              trailCtx.strokeStyle = seg[1];
-              trailCtx.beginPath();
-              trailCtx.moveTo(seg[2], sy0);
-              trailCtx.lineTo(seg[4], seg[5]);
-              trailCtx.stroke();
-            }
-          }
-        }
-
-        if (Array.isArray(s.targets)) {
-          latestTargets = s.targets;
-        }
-        scheduleTraceDraw();
-      }
-
-      function renderStatus(s) {
-        if (!s || !s.state) return;
-        stateText.textContent = s.state;
-        metrics.active.textContent = String(s.active_count ?? 0);
-        metrics.total.textContent = String(s.total_tracks ?? 0);
-        metrics.fps.textContent = s.fps !== undefined ? s.fps.toFixed(1) : "--";
-        metrics.cv.textContent = s.process_ms !== undefined ? s.process_ms.toFixed(2) + " ms" : "-- ms";
-        metrics.trace.textContent = String(s.trace_count ?? 0);
-        metrics.scale.textContent = (s.mm_per_px !== null && s.mm_per_px !== undefined)
-          ? Number(s.mm_per_px).toFixed(3) + " mm/px"
-          : "-- mm/px";
-        metrics.precision.textContent = (s.precision_mm !== null && s.precision_mm !== undefined)
-          ? "\u00b1" + Number(s.precision_mm).toFixed(3) + " mm"
-          : "-- mm";
-        if (s.frame_width) {
-          const tag = s.zoom > 1.01 ? " (ISP)" : "";
-          metrics.cam.textContent = s.frame_width + "x" + s.frame_height + tag;
-        } else {
-          metrics.cam.textContent = "--";
-        }
-
-        if (s.has_autofocus) {
-          metrics.focusWrap.style.display = "flex";
-          const suffix = s.focus_locked ? " [LOCKED]" : "";
-          metrics.focus.textContent = (s.lens_position !== null && s.lens_position !== undefined)
-            ? formatLens(s.lens_position) + suffix
-            : (s.focus_locked ? "LOCKED" : "AUTO");
-          if (s.focus_locked !== undefined) syncFocusLockButton(s.focus_locked);
-        } else {
-          metrics.focusWrap.style.display = "none";
-        }
-
-        if (s.video_enabled !== undefined && Boolean(s.video_enabled) !== videoEnabled) {
-          inputs.video_enabled.checked = Boolean(s.video_enabled);
-          applyVideoMode(s.video_enabled);
-        }
-        if (s.source_mode !== undefined && s.source_mode !== sourceMode && document.activeElement !== sourceModeSel) {
-          syncSourceModeUI(s.source_mode);
-        }
-        if (s.recording !== undefined) {
-          const nextRec = Boolean(s.recording);
-          if (isRecording && !nextRec && lastRecFile) {
-            loadVideos(lastRecFile, null);
-          }
-          isRecording = nextRec;
-          if (nextRec && s.rec_file) lastRecFile = s.rec_file;
-          btnRec.textContent = nextRec ? "Stop Rec" : "Record";
-          recStatus.textContent = nextRec ? ("REC " + String(s.rec_frames ?? 0) + "f") : "idle";
-        }
-        if (s.analysis) {
-          const a = s.analysis;
-          const nextRun = Boolean(a.running);
-          if (isAnalyzing && !nextRun && a.result_video) {
-            lastResultFile = a.result_video;
-            loadVideos(null, a.result_video);
-          }
-          isAnalyzing = nextRun;
-          btnAnalyze.textContent = nextRun ? "Stop" : "Run";
-          if (nextRun) {
-            const totalTxt = a.total > 0 ? (" (" + a.frame + "/" + a.total + ")") : (" (" + a.frame + "f)");
-            analyzeStatus.textContent = Number(a.percent || 0).toFixed(0) + "%" + totalTxt;
-          } else if (a.error) {
-            analyzeStatus.textContent = "err: " + String(a.error).slice(0, 22);
-          } else if (a.done && a.result_video) {
-            analyzeStatus.textContent = "done";
-          } else {
-            analyzeStatus.textContent = "idle";
-          }
-        }
-        if (!videoEnabled) renderTraceOnly(s);
-      }
-
-      function syncThreshVisibility() {
-        const isFixed = inputs.thresh_mode.value === "fixed";
-        wrapAdaptive.style.display = isFixed ? "none" : "flex";
-        wrapFixed.style.display = isFixed ? "flex" : "none";
-      }
-
-      function syncMotionFilterVisibility() {
-        const m = inputs.motion_filter_mode.value;
-        wrapMfLow.style.display = (m === "highpass" || m === "bandpass") ? "flex" : "none";
-        wrapMfHigh.style.display = (m === "lowpass" || m === "bandpass") ? "flex" : "none";
-      }
-
-      function syncFocusVisibility() {
-        const isManual = inputs.af_mode.value === "manual";
-        wrapAfRange.style.display = isManual ? "none" : "flex";
-        wrapLens.style.display = isManual ? "flex" : "none";
-        wrapLensVal.style.display = isManual ? "flex" : "none";
-        syncFocusLockButton(isManual);
-      }
-
-      function syncZoomControls() {
-        const z = Number(inputs.zoom.value || 1);
-        const canPan = z > 1.01;
-        valZoom.textContent = z.toFixed(2) + "x";
-        valPanX.textContent = Math.round(Number(inputs.pan_x.value)) + "%";
-        valPanY.textContent = Math.round(Number(inputs.pan_y.value)) + "%";
-        inputs.pan_x.disabled = !canPan;
-        inputs.pan_y.disabled = !canPan;
-      }
-
-      function applyConfigToUI(cfg) {
-        if (!cfg) return;
-        inputs.zoom.value = cfg.zoom ?? 1;
-        inputs.pan_x.value = Math.round((cfg.pan_x ?? 0.5) * 100);
-        inputs.pan_y.value = Math.round((cfg.pan_y ?? 0.5) * 100);
-        syncZoomControls();
-
-        inputs.polarity.value = cfg.polarity;
-        inputs.thresh_mode.value = cfg.thresh_mode;
-        inputs.adaptive_c.value = cfg.adaptive_c;
-        valAdaptive.textContent = String(cfg.adaptive_c);
-        inputs.fixed_threshold.value = cfg.fixed_threshold;
-        valFixed.textContent = String(cfg.fixed_threshold);
-        inputs.blur_ksize.value = String(cfg.blur_ksize ?? 3);
-        inputs.morph_order.value = cfg.morph_order === "dilate_erode" ? "dilate_erode" : "erode_dilate";
-        inputs.morph_kernel.value = String(cfg.morph_kernel ?? 3);
-        inputs.erode_iters.value = cfg.erode_iters ?? 0;
-        inputs.dilate_iters.value = cfg.dilate_iters ?? 0;
-        inputs.min_diameter.value = cfg.min_diameter;
-        inputs.max_diameter.value = cfg.max_diameter;
-        inputs.target_diameter_mm.value = cfg.target_diameter_mm ?? 0;
-        inputs.min_circularity.value = cfg.min_circularity;
-        valCirc.textContent = Number(cfg.min_circularity).toFixed(2);
-        inputs.min_contrast.value = cfg.min_contrast ?? 12;
-        inputs.detect_scale.value = String(cfg.detect_scale);
-        inputs.max_targets.value = cfg.max_targets;
-        inputs.min_confirm_frames.value = cfg.min_confirm_frames ?? 2;
-        inputs.max_miss_frames.value = cfg.max_miss_frames ?? 6;
-        inputs.max_jump_px.value = cfg.max_jump_px;
-        inputs.trace_width.value = cfg.trace_width ?? 2;
-        inputs.trace_min_step_px.value = cfg.trace_min_step_px ?? 0.75;
-        inputs.kalman_enabled.checked = cfg.kalman_enabled !== false;
-        inputs.motion_filter_mode.value = cfg.motion_filter_mode || "off";
-        inputs.motion_filter_low_hz.value = cfg.motion_filter_low_hz ?? 0.5;
-        inputs.motion_filter_high_hz.value = cfg.motion_filter_high_hz ?? 5.0;
-        inputs.shape_filter.checked = cfg.shape_filter !== false;
-        inputs.show_trace.checked = Boolean(cfg.show_trace);
-        inputs.trace_scroll.checked = Boolean(cfg.trace_scroll);
-        inputs.trace_scroll_px.value = cfg.trace_scroll_px ?? 1;
-        inputs.show_target_symbol.checked = cfg.show_target_symbol !== false;
-        inputs.show_labels.checked = Boolean(cfg.show_labels);
-        inputs.fps.value = cfg.fps ?? 30;
-        inputs.video_enabled.checked = cfg.video_enabled !== false;
-        inputs.view_mode.value = cfg.view_mode === "processed" ? "processed" : "raw";
-        applyVideoMode(inputs.video_enabled.checked);
-        inputs.stream_fps.value = cfg.stream_fps ?? 20;
-        inputs.jpeg_quality.value = cfg.jpeg_quality ?? 75;
-        valJpeg.textContent = String(cfg.jpeg_quality ?? 75);
-        inputs.af_mode.value = cfg.af_mode || "continuous";
-        inputs.af_range.value = cfg.af_range || "full";
-        inputs.lens_position.value = cfg.lens_position ?? 0;
-        valLens.textContent = formatLens(cfg.lens_position ?? 0);
-        syncThreshVisibility();
-        syncMotionFilterVisibility();
-        syncFocusVisibility();
-      }
-
-      async function postJSON(url, body) {
-        try {
-          const res = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: body ? JSON.stringify(body) : "{}",
-          });
-          if (!res.ok) return null;
-          return await res.json();
-        } catch {
-          return null;
-        }
-      }
-
-      async function patchConfig(patch) {
-        const updated = await postJSON("/api/config", patch);
-        if (updated) applyConfigToUI(updated);
-      }
-
-      function formatSize(bytes) {
-        const n = Number(bytes || 0);
-        if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + "M";
-        if (n >= 1024) return Math.round(n / 1024) + "K";
-        return n + "B";
-      }
-
-      function syncSourceModeUI(mode) {
-        sourceMode = mode === "file" ? "file" : "live";
-        sourceModeSel.value = sourceMode;
-        wrapRec.style.display = sourceMode === "live" ? "flex" : "none";
-        wrapFile.style.display = sourceMode === "file" ? "block" : "none";
-      }
-
-      function populateSelect(sel, items, preferred, emptyLabel) {
-        const keep = preferred || sel.value;
-        sel.innerHTML = "";
-        if (!Array.isArray(items) || items.length === 0) {
-          const opt = document.createElement("option");
-          opt.value = "";
-          opt.textContent = emptyLabel;
-          sel.appendChild(opt);
-          return "";
-        }
-        let found = false;
-        for (const item of items) {
-          const opt = document.createElement("option");
-          opt.value = item.name;
-          opt.textContent = item.name + " (" + formatSize(item.size_bytes) + ")";
-          if (item.name === keep) {
-            opt.selected = true;
-            found = true;
-          }
-          sel.appendChild(opt);
-        }
-        if (!found) sel.selectedIndex = 0;
-        return sel.value;
-      }
-
-      function triggerDownload(kind, name) {
-        if (!name) return;
-        const a = document.createElement("a");
-        a.href = "/api/videos/download?kind=" + encodeURIComponent(kind) + "&name=" + encodeURIComponent(name);
-        a.download = name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
-
-      function setUploadMsg(msg, timeoutMs) {
-        uploadStatus.textContent = msg;
-        if (uploadMsgTimer) clearTimeout(uploadMsgTimer);
-        if (timeoutMs > 0) {
-          uploadMsgTimer = setTimeout(() => { uploadStatus.textContent = ""; }, timeoutMs);
-        }
-      }
-
-      async function loadVideos(preferSource, preferResult) {
-        try {
-          const res = await fetch("/api/videos", { cache: "no-store" });
-          if (!res.ok) return;
-          const data = await res.json();
-          if (data.source_mode) syncSourceModeUI(data.source_mode);
-          const srcPick = populateSelect(
-            videoSelect,
-            data.sources,
-            preferSource || data.selected_video,
-            "(no videos)"
-          );
-          populateSelect(
-            resultSelect,
-            data.results,
-            preferResult || lastResultFile,
-            "(no results)"
-          );
-          const hasSrc = Boolean(srcPick);
-          btnAnalyze.disabled = !hasSrc && !isAnalyzing;
-          btnSrcDl.disabled = !hasSrc;
-          btnSrcDel.disabled = !hasSrc;
-          const hasRes = Boolean(resultSelect.value);
-          btnResDl.disabled = !hasRes;
-          btnResDel.disabled = !hasRes;
-        } catch {
-          // ignore transient offline error
-        }
-      }
-
-      async function loadConfig() {
-        try {
-          const res = await fetch("/api/config", { cache: "no-store" });
-          if (res.ok) applyConfigToUI(await res.json());
-        } catch {
-          // ignore transient offline error
-        }
-      }
-
-      sourceModeSel.addEventListener("change", async () => {
-        const mode = sourceModeSel.value;
-        syncSourceModeUI(mode);
-        const body = mode === "file" ? { mode, name: videoSelect.value || null } : { mode };
-        await postJSON("/api/source", body);
-        loadVideos();
-      });
-
-      videoSelect.addEventListener("change", async () => {
-        const name = videoSelect.value;
-        btnAnalyze.disabled = !name && !isAnalyzing;
-        btnSrcDl.disabled = !name;
-        btnSrcDel.disabled = !name;
-        if (sourceMode === "file" && name) {
-          await postJSON("/api/source", { mode: "file", name });
-        }
-      });
-
-      resultSelect.addEventListener("change", () => {
-        const hasRes = Boolean(resultSelect.value);
-        btnResDl.disabled = !hasRes;
-        btnResDel.disabled = !hasRes;
-      });
-
-      btnRec.addEventListener("click", async () => {
-        if (!isRecording) {
-          const res = await postJSON("/api/record/start");
-          if (res && res.ok) {
-            isRecording = true;
-            lastRecFile = res.name || res.rec_file || null;
-            btnRec.textContent = "Stop Rec";
-            recStatus.textContent = "REC 0f";
-          } else {
-            recStatus.textContent = "rec err";
-          }
-        } else {
-          const res = await postJSON("/api/record/stop");
-          isRecording = false;
-          btnRec.textContent = "Record";
-          const savedName = (res && res.saved && res.saved.name) ? res.saved.name : lastRecFile;
-          recStatus.textContent = savedName ? "saved" : "idle";
-          loadVideos(savedName, null);
-        }
-      });
-
-      btnAnalyze.addEventListener("click", async () => {
-        if (!isAnalyzing) {
-          const name = videoSelect.value;
-          if (!name) return;
-          analyzeStatus.textContent = "starting";
-          const res = await postJSON("/api/analyze/start", { name });
-          if (res && res.ok) {
-            isAnalyzing = true;
-            btnAnalyze.textContent = "Stop";
-          } else {
-            analyzeStatus.textContent = "error";
-          }
-        } else {
-          analyzeStatus.textContent = "stopping";
-          await postJSON("/api/analyze/stop");
-          isAnalyzing = false;
-          btnAnalyze.textContent = "Run";
-          loadVideos();
-        }
-      });
-
-      btnUpload.addEventListener("click", () => {
-        fileUpload.value = "";
-        fileUpload.click();
-      });
-
-      fileUpload.addEventListener("change", async () => {
-        const file = fileUpload.files && fileUpload.files[0];
-        if (!file) return;
-        setUploadMsg("uploading...", 0);
-        try {
-          const res = await fetch("/api/videos/upload?name=" + encodeURIComponent(file.name), {
-            method: "POST",
-            headers: { "Content-Type": file.type || "application/octet-stream" },
-            body: file,
-          });
-          if (!res.ok) {
-            setUploadMsg("upload err", 2500);
-            return;
-          }
-          const data = await res.json();
-          const uploadedName = data && data.file ? data.file.name : "";
-          setUploadMsg("uploaded", 2000);
-          await loadVideos(uploadedName, null);
-          if (sourceMode === "file" && uploadedName) {
-            await postJSON("/api/source", { mode: "file", name: uploadedName });
-          }
-        } catch {
-          setUploadMsg("upload err", 2500);
-        }
-      });
-
-      btnSrcDl.addEventListener("click", () => triggerDownload("source", videoSelect.value));
-      btnResDl.addEventListener("click", () => triggerDownload("result", resultSelect.value));
-
-      btnSrcDel.addEventListener("click", async () => {
-        const name = videoSelect.value;
-        if (!name) return;
-        await postJSON("/api/videos/delete", { name, kind: "source" });
-        loadVideos();
-      });
-
-      btnResDel.addEventListener("click", async () => {
-        const name = resultSelect.value;
-        if (!name) return;
-        await postJSON("/api/videos/delete", { name, kind: "result" });
-        loadVideos();
-      });
-
-      function renderConfigProfiles(profiles, active) {
-        activeConfigName = active || "";
-        configSelect.innerHTML = "";
-        if (!Array.isArray(profiles) || profiles.length === 0) {
-          const opt = document.createElement("option");
-          opt.value = "";
-          opt.textContent = "(no saved configs)";
-          configSelect.appendChild(opt);
-          btnCfgDel.disabled = true;
-          return;
-        }
-        if (!activeConfigName) {
-          const ph = document.createElement("option");
-          ph.value = "";
-          ph.textContent = "(select config)";
-          ph.selected = true;
-          configSelect.appendChild(ph);
-        }
-        for (const name of profiles) {
-          const opt = document.createElement("option");
-          opt.value = name;
-          opt.textContent = name;
-          if (name === activeConfigName) opt.selected = true;
-          configSelect.appendChild(opt);
-        }
-        btnCfgDel.disabled = !configSelect.value;
-      }
-
-      async function loadConfigs() {
-        try {
-          const res = await fetch("/api/configs", { cache: "no-store" });
-          if (!res.ok) return;
-          const data = await res.json();
-          renderConfigProfiles(data.profiles || [], data.active || "");
-        } catch {
-          // ignore transient offline error
-        }
-      }
-
-      async function saveConfigAs() {
-        const name = (configNameInput.value || "").trim();
-        if (!name) return;
-        const res = await postJSON("/api/configs/save", { name });
-        if (res && res.ok) {
-          configNameInput.value = "";
-          renderConfigProfiles(res.profiles || [], res.active || "");
-        }
-      }
-
-      configSelect.addEventListener("change", async () => {
-        const name = configSelect.value;
-        btnCfgDel.disabled = !name;
-        if (!name) return;
-        const res = await postJSON("/api/configs/select", { name });
-        if (res && res.ok) {
-          renderConfigProfiles(res.profiles || [], res.active || "");
-          if (res.config) applyConfigToUI(res.config);
-        }
-      });
-
-      btnCfgAdd.addEventListener("click", saveConfigAs);
-      configNameInput.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          saveConfigAs();
-        }
-      });
-
-      btnCfgDel.addEventListener("click", async () => {
-        const name = configSelect.value;
-        if (!name) return;
-        const res = await postJSON("/api/configs/delete", { name });
-        if (res) renderConfigProfiles(res.profiles || [], res.active || "");
-      });
-
-      btnSave.addEventListener("click", async () => {
-        const res = await postJSON("/api/save-settings");
-        btnSave.textContent = (res && res.ok) ? "Saved" : "Error";
-        if (saveTimer) clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => { btnSave.textContent = "Save"; }, 1500);
-      });
-      el("btn-clear").addEventListener("click", () => {
-        clearTraceCanvas();
-        postJSON("/api/clear-trace", { reset_tracks: true });
-      });
-
-      inputs.zoom.addEventListener("input", syncZoomControls);
-      inputs.zoom.addEventListener("change", () => patchConfig({ zoom: Number(inputs.zoom.value) }));
-      inputs.pan_x.addEventListener("input", syncZoomControls);
-      inputs.pan_x.addEventListener("change", () => patchConfig({ pan_x: Number(inputs.pan_x.value) / 100 }));
-      inputs.pan_y.addEventListener("input", syncZoomControls);
-      inputs.pan_y.addEventListener("change", () => patchConfig({ pan_y: Number(inputs.pan_y.value) / 100 }));
-      el("btn-zoom-reset").addEventListener("click", () => patchConfig({ zoom: 1.0, pan_x: 0.5, pan_y: 0.5 }));
-
-      inputs.polarity.addEventListener("change", () => patchConfig({ polarity: inputs.polarity.value }));
-      inputs.thresh_mode.addEventListener("change", () => {
-        syncThreshVisibility();
-        patchConfig({ thresh_mode: inputs.thresh_mode.value });
-      });
-      inputs.adaptive_c.addEventListener("input", () => { valAdaptive.textContent = inputs.adaptive_c.value; });
-      inputs.adaptive_c.addEventListener("change", () => patchConfig({ adaptive_c: Number(inputs.adaptive_c.value) }));
-      inputs.fixed_threshold.addEventListener("input", () => { valFixed.textContent = inputs.fixed_threshold.value; });
-      inputs.fixed_threshold.addEventListener("change", () => patchConfig({ fixed_threshold: Number(inputs.fixed_threshold.value) }));
-      inputs.blur_ksize.addEventListener("change", () => patchConfig({ blur_ksize: Number(inputs.blur_ksize.value) }));
-      inputs.morph_order.addEventListener("change", () => patchConfig({ morph_order: inputs.morph_order.value }));
-      inputs.morph_kernel.addEventListener("change", () => patchConfig({ morph_kernel: Number(inputs.morph_kernel.value) }));
-      inputs.erode_iters.addEventListener("change", () => patchConfig({ erode_iters: Number(inputs.erode_iters.value) }));
-      inputs.dilate_iters.addEventListener("change", () => patchConfig({ dilate_iters: Number(inputs.dilate_iters.value) }));
-      inputs.min_diameter.addEventListener("change", () => patchConfig({ min_diameter: Number(inputs.min_diameter.value) }));
-      inputs.max_diameter.addEventListener("change", () => patchConfig({ max_diameter: Number(inputs.max_diameter.value) }));
-      inputs.target_diameter_mm.addEventListener("change", () => patchConfig({ target_diameter_mm: Number(inputs.target_diameter_mm.value) }));
-      inputs.min_circularity.addEventListener("input", () => { valCirc.textContent = Number(inputs.min_circularity.value).toFixed(2); });
-      inputs.min_circularity.addEventListener("change", () => patchConfig({ min_circularity: Number(inputs.min_circularity.value) }));
-      inputs.min_contrast.addEventListener("change", () => patchConfig({ min_contrast: Number(inputs.min_contrast.value) }));
-      inputs.detect_scale.addEventListener("change", () => patchConfig({ detect_scale: Number(inputs.detect_scale.value) }));
-      inputs.max_targets.addEventListener("change", () => patchConfig({ max_targets: Number(inputs.max_targets.value) }));
-      inputs.min_confirm_frames.addEventListener("change", () => patchConfig({ min_confirm_frames: Number(inputs.min_confirm_frames.value) }));
-      inputs.max_miss_frames.addEventListener("change", () => patchConfig({ max_miss_frames: Number(inputs.max_miss_frames.value) }));
-      inputs.max_jump_px.addEventListener("change", () => patchConfig({ max_jump_px: Number(inputs.max_jump_px.value) }));
-      inputs.trace_width.addEventListener("change", () => patchConfig({ trace_width: Number(inputs.trace_width.value) }));
-      inputs.trace_min_step_px.addEventListener("change", () => patchConfig({ trace_min_step_px: Number(inputs.trace_min_step_px.value) }));
-      inputs.kalman_enabled.addEventListener("change", () => patchConfig({ kalman_enabled: inputs.kalman_enabled.checked }));
-      inputs.motion_filter_mode.addEventListener("change", () => {
-        syncMotionFilterVisibility();
-        patchConfig({ motion_filter_mode: inputs.motion_filter_mode.value });
-      });
-      inputs.motion_filter_low_hz.addEventListener("change", () => patchConfig({ motion_filter_low_hz: Number(inputs.motion_filter_low_hz.value) }));
-      inputs.motion_filter_high_hz.addEventListener("change", () => patchConfig({ motion_filter_high_hz: Number(inputs.motion_filter_high_hz.value) }));
-      inputs.shape_filter.addEventListener("change", () => patchConfig({ shape_filter: inputs.shape_filter.checked }));
-      inputs.show_trace.addEventListener("change", () => patchConfig({ show_trace: inputs.show_trace.checked }));
-      inputs.trace_scroll.addEventListener("change", () => patchConfig({ trace_scroll: inputs.trace_scroll.checked }));
-      inputs.trace_scroll_px.addEventListener("change", () => patchConfig({ trace_scroll_px: Number(inputs.trace_scroll_px.value) }));
-      inputs.show_target_symbol.addEventListener("change", () => {
-        if (!videoEnabled) scheduleTraceDraw();
-        patchConfig({ show_target_symbol: inputs.show_target_symbol.checked });
-      });
-      inputs.show_labels.addEventListener("change", () => {
-        if (!videoEnabled) scheduleTraceDraw();
-        patchConfig({ show_labels: inputs.show_labels.checked });
-      });
-      inputs.fps.addEventListener("change", () => patchConfig({ fps: Number(inputs.fps.value) }));
-      inputs.video_enabled.addEventListener("change", () => {
-        applyVideoMode(inputs.video_enabled.checked);
-        patchConfig({ video_enabled: inputs.video_enabled.checked });
-      });
-      inputs.view_mode.addEventListener("change", () => patchConfig({ view_mode: inputs.view_mode.value }));
-      inputs.stream_fps.addEventListener("change", () => patchConfig({ stream_fps: Number(inputs.stream_fps.value) }));
-      inputs.jpeg_quality.addEventListener("input", () => { valJpeg.textContent = inputs.jpeg_quality.value; });
-      inputs.jpeg_quality.addEventListener("change", () => patchConfig({ jpeg_quality: Number(inputs.jpeg_quality.value) }));
-      inputs.af_mode.addEventListener("change", () => {
-        syncFocusVisibility();
-        patchConfig({ af_mode: inputs.af_mode.value });
-      });
-      inputs.af_range.addEventListener("change", () => patchConfig({ af_range: inputs.af_range.value }));
-      inputs.lens_position.addEventListener("input", () => { valLens.textContent = formatLens(inputs.lens_position.value); });
-      inputs.lens_position.addEventListener("change", () => patchConfig({ af_mode: "manual", lens_position: Number(inputs.lens_position.value) }));
-
-      el("btn-refocus").addEventListener("click", async () => {
-        const res = await postJSON("/api/autofocus");
-        if (res && res.config) applyConfigToUI(res.config);
-      });
-      btnFocusLock.addEventListener("click", async () => {
-        const res = await postJSON("/api/focus-lock", { locked: !focusLocked });
-        if (res && res.config) applyConfigToUI(res.config);
-      });
-
-      function startPolling() {
-        setInterval(async () => {
-          try {
-            const res = await fetch("/api/status", { cache: "no-store" });
-            if (res.ok) renderStatus(await res.json());
-          } catch {
-            stateText.textContent = "OFFLINE";
-          }
-        }, 250);
-      }
-
-      function connectSSE() {
-        if (sseSource) {
-          sseSource.close();
-          sseSource = null;
-        }
-        lastSseTs = Date.now();
-        sseSource = new EventSource("/api/events");
-        sseSource.onmessage = (ev) => {
-          lastSseTs = Date.now();
-          try {
-            renderStatus(JSON.parse(ev.data));
-          } catch {
-            // ignore malformed packet
-          }
-        };
-        sseSource.onerror = () => {
-          stateText.textContent = "RECONNECTING";
-        };
-      }
-
-      if (typeof EventSource !== "undefined") {
-        connectSSE();
-        setInterval(() => {
-          if (Date.now() - lastSseTs > 6000) {
-            stateText.textContent = "RECONNECTING";
-            connectSSE();
-          }
-        }, 3000);
-      } else {
-        startPolling();
-      }
-
-      // Watchdog: recover stalled WebRTC video OR stalled HTTP /frame.jpg fallback automatically.
-      setInterval(() => {
-        if (!videoEnabled) return;
-        if (webrtcActive) {
-          const curTime = webrtcVideo.currentTime || 0;
-          if (curTime > webrtcLastVideoTime) {
-            webrtcLastVideoTime = curTime;
-            webrtcLastFrameTs = Date.now();
-          } else if (Date.now() - webrtcLastFrameTs > 3500) {
-            stopWebRTC(false);
-            streamCanvas.style.display = "block";
-            startFrameLoop(true);
-            scheduleWebRTCRetry(2500);
-          }
-          return;
-        }
-        if (!frameLoopActive || Date.now() - lastFrameAttemptTs > 4500) {
-          startFrameLoop(true);
-        }
-      }, 1500);
-
-      document.addEventListener("visibilitychange", () => {
-        if (!document.hidden && videoEnabled) {
-          if (webrtcActive) {
-            webrtcVideo.play().catch(() => {});
-          } else {
-            if (Date.now() - lastFrameAttemptTs > 2000) startFrameLoop(true);
-            startWebRTC();
-          }
-        }
-      });
-
-      window.addEventListener("pagehide", () => {
-        stopWebRTC(true);
-        stopFrameLoop();
-        if (sseSource) {
-          sseSource.close();
-          sseSource = null;
-        }
-      });
-
-      Promise.all([loadConfig(), loadConfigs(), loadVideos()]).finally(() => {
-        if (videoEnabled) {
-          streamCanvas.style.display = "block";
-          startFrameLoop(false);
-          startWebRTC();
-        }
-      });
-    })();
-  </script>
+  <script type="module" src="/static/js/app.js"></script>
 </body>
 </html>

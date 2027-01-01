@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Sequence, Tuple
 
 from .association import TrackSnapshot, TrailSegment
-from .config import TrackerConfig
+from ..core.config import TrackerConfig
 
 
 class OverlayRenderer:
@@ -43,29 +43,12 @@ class OverlayRenderer:
         if self._trail_mask is not None:
             self._trail_mask.fill(0)
 
-    def scroll_trails(self, height: int, width: int, dy: int) -> None:
-        """Shift persistent trails downward by `dy` pixels (waterfall/spectrograph mode)."""
-        if dy <= 0 or self._trail_layer is None or self._trail_mask is None:
-            return
-        if self._shape != (height, width):
-            return
-        shift = min(height, int(dy))
-        if shift >= height:
-            self._trail_layer.fill(0)
-            self._trail_mask.fill(0)
-            return
-        self._trail_layer[shift:] = self._trail_layer[:-shift]
-        self._trail_mask[shift:] = self._trail_mask[:-shift]
-        self._trail_layer[:shift] = 0
-        self._trail_mask[:shift] = 0
-
     def add_segments(
         self,
         height: int,
         width: int,
         segments: Sequence[TrailSegment],
         trace_width: int = 2,
-        y0_offset: int = 0,
     ) -> None:
         """Rasterize newly emitted track line segments onto the persistent trail buffer."""
         if not segments:
@@ -81,7 +64,7 @@ class OverlayRenderer:
         dot_radius = max(1, thickness // 2)
 
         for seg in segments:
-            p0 = (int(round(seg.x0)), int(round(seg.y0 + y0_offset)))
+            p0 = (int(round(seg.x0)), int(round(seg.y0)))
             p1 = (int(round(seg.x1)), int(round(seg.y1)))
             if p0 == p1:
                 if thickness == 1:

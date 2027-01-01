@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List
 
-from .config import TrackerConfig
+from ..core.config import TrackerConfig
 from .scoring import (
     Candidate,
     area_bounds,

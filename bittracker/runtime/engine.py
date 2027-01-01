@@ -12,19 +12,22 @@ import time
 from typing import Any, BinaryIO, Dict, Optional
 
 from .camera import Picamera2Backend
-from .config import (
+from .sim_camera import SimCameraBackend
+from ..core.config import (
     DEFAULT_CONFIGS_DIR,
+    DEFAULT_PROFILE_NAME,
     DEFAULT_SETTINGS_FILE,
     LiveConfig,
     TrackerConfig,
     delete_config_profile as remove_config_profile,
+    ensure_default_profile,
     list_config_profiles,
     load_active_config_name,
     load_config_profile,
     save_config_profile as write_config_profile,
     save_settings as write_settings_file,
 )
-from .media import (
+from ..core.media import (
     VIDEOS_DIR,
     VideoRecorder,
     delete_media_file,
@@ -34,9 +37,9 @@ from .media import (
     resolve_media_path,
     save_uploaded_file,
 )
-from .scoring import compute_mm_metrics
-from .tracker import FrameResult, MultiTargetTracker
-from .webrtc import WebRTCManager
+from ..tracking.scoring import compute_mm_metrics
+from ..tracking.tracker import FrameResult, MultiTargetTracker
+from ..web.webrtc import WebRTCManager
 
 log = logging.getLogger("bittracker")
 
@@ -55,9 +58,11 @@ class TrackerEngine:
         self._settings_path = Path(settings_path)
         self._configs_dir = Path(configs_dir)
         self._configs_dir.mkdir(parents=True, exist_ok=True)
+        ensure_default_profile(self.live_config.snapshot(), configs_dir=self._configs_dir)
         active = load_active_config_name(self._settings_path)
-        self._active_config_name: Optional[str] = (
-            active if (active and active in list_config_profiles(self._configs_dir)) else None
+        profiles = list_config_profiles(self._configs_dir)
+        self._active_config_name: str = (
+            active if (active and active in profiles) else DEFAULT_PROFILE_NAME
         )
         self._videos_dir = Path(videos_dir)
         ensure_media_dirs(self._videos_dir)
@@ -84,6 +89,7 @@ class TrackerEngine:
         self._thread: Optional[threading.Thread] = None
 
         self._camera: Optional[Picamera2Backend] = None
+        self._sim_camera: Optional[SimCameraBackend] = None
         self._tracker: Optional[MultiTargetTracker] = None
         self._camera_name: str = "initializing"
         self._frame_width: int = config.width
@@ -144,7 +150,6 @@ class TrackerEngine:
             flip_h=cfg.flip_h,
             flip_v=cfg.flip_v,
             af_mode=cfg.af_mode,
-            af_range=cfg.af_range,
             lens_position=cfg.lens_position,
             zoom=cfg.zoom,
             pan_x=cfg.pan_x,
@@ -174,6 +179,9 @@ class TrackerEngine:
         if self._camera is not None:
             self._camera.close()
             self._camera = None
+        if self._sim_camera is not None:
+            self._sim_camera.close()
+            self._sim_camera = None
         log.info("Tracker engine stopped cleanly.")
 
     def add_stream_client(self) -> None:
@@ -283,11 +291,11 @@ class TrackerEngine:
     def save_settings(self) -> tuple[bool, str, dict[str, Any]]:
         cfg = self.live_config.snapshot()
         try:
-            active = self._active_config_name
-            if active:
-                write_config_profile(active, cfg, configs_dir=self._configs_dir)
+            active = self._active_config_name or DEFAULT_PROFILE_NAME
+            self._active_config_name = active
+            write_config_profile(active, cfg, configs_dir=self._configs_dir)
             saved_path = write_settings_file(self._settings_path, cfg, active_config=active)
-            log.info("Saved settings to %s%s", saved_path, f" (config={active})" if active else "")
+            log.info("Saved settings to %s (config=%s)", saved_path, active)
             return (True, str(saved_path), cfg.to_public_dict())
         except Exception as exc:
             log.warning("Failed to save settings to %s: %s", self._settings_path, exc)
@@ -296,14 +304,16 @@ class TrackerEngine:
     # --- Named config profiles ---
 
     def list_configs(self) -> Dict[str, Any]:
+        ensure_default_profile(self.live_config.snapshot(), configs_dir=self._configs_dir)
         profiles = list_config_profiles(self._configs_dir)
-        active = self._active_config_name if self._active_config_name in profiles else None
+        active = self._active_config_name if self._active_config_name in profiles else DEFAULT_PROFILE_NAME
         self._active_config_name = active
         return {"profiles": profiles, "active": active}
 
     def save_config_profile(self, name: str) -> Dict[str, Any]:
         cfg = self.live_config.snapshot()
-        safe_name = write_config_profile(name, cfg, configs_dir=self._configs_dir)
+        target = name.strip() if name and name.strip() else (self._active_config_name or DEFAULT_PROFILE_NAME)
+        safe_name = write_config_profile(target, cfg, configs_dir=self._configs_dir)
         self._active_config_name = safe_name
         write_settings_file(self._settings_path, cfg, active_config=safe_name)
         log.info("Saved config profile: %s", safe_name)
@@ -322,7 +332,7 @@ class TrackerEngine:
         write_settings_file(self._settings_path, updated, active_config=safe_name)
         if any(
             getattr(prev_cfg, k) != getattr(updated, k)
-            for k in ("af_mode", "af_range", "lens_position")
+            for k in ("af_mode", "lens_position")
         ):
             self.apply_focus()
         if prev_cfg.video_enabled != updated.video_enabled:
@@ -337,17 +347,22 @@ class TrackerEngine:
 
     def delete_config_profile(self, name: str) -> Dict[str, Any]:
         safe_name, deleted = remove_config_profile(name, configs_dir=self._configs_dir)
+        ensure_default_profile(self.live_config.snapshot(), configs_dir=self._configs_dir)
+        switched_cfg = None
         if deleted and self._active_config_name == safe_name:
-            self._active_config_name = None
-            write_settings_file(self._settings_path, self.live_config.snapshot(), active_config=None)
+            res = self.switch_config_profile(DEFAULT_PROFILE_NAME)
+            switched_cfg = res.get("config")
         if deleted:
             log.info("Deleted config profile: %s", safe_name)
-        return {
+        payload: Dict[str, Any] = {
             "ok": deleted,
             "deleted": safe_name,
             "active": self._active_config_name,
             "profiles": list_config_profiles(self._configs_dir),
         }
+        if switched_cfg is not None:
+            payload["config"] = switched_cfg
+        return payload
 
     # --- Local video files, recording, source selection & offline analysis ---
 
@@ -406,10 +421,22 @@ class TrackerEngine:
             self._push_media_status()
         return deleted
 
+    def _ensure_sim_camera(self, cfg: TrackerConfig) -> SimCameraBackend:
+        if self._sim_camera is None:
+            self._sim_camera = SimCameraBackend(
+                width=cfg.width,
+                height=cfg.height,
+                fps=cfg.fps,
+                zoom=cfg.zoom,
+                pan_x=cfg.pan_x,
+                pan_y=cfg.pan_y,
+            )
+        return self._sim_camera
+
     def select_source(self, mode: str, filename: Optional[str] = None) -> Dict[str, Any]:
         mode_norm = str(mode or "").strip().lower()
-        if mode_norm not in ("live", "file"):
-            raise ValueError("Source mode must be 'live' or 'file'")
+        if mode_norm not in ("live", "sim", "file"):
+            raise ValueError("Source mode must be 'live', 'sim', or 'file'")
 
         if mode_norm == "file":
             if filename:
@@ -420,18 +447,31 @@ class TrackerEngine:
                 if filename is not None:
                     self._selected_video = filename or None
             self._push_media_status(state_override="IDLE")
+        elif mode_norm == "sim":
+            self.stop_analysis()
+            cfg = self.live_config.snapshot()
+            self._ensure_sim_camera(cfg)
+            with self._media_lock:
+                changed = self._source_mode != "sim"
+                self._source_mode = "sim"
+            if changed:
+                self.clear_trace(reset_tracks=True)
+            self._push_media_status(state_override="SEARCHING")
         else:
             self.stop_analysis()
             with self._media_lock:
+                changed = self._source_mode != "live"
                 self._source_mode = "live"
+            if changed:
+                self.clear_trace(reset_tracks=True)
             self._push_media_status(state_override="SEARCHING")
 
         return self._media_status_fields()
 
     def start_recording(self) -> Dict[str, Any]:
         with self._media_lock:
-            if self._source_mode != "live":
-                raise ValueError("Recording is only available in live camera mode")
+            if self._source_mode not in ("live", "sim"):
+                raise ValueError("Recording is only available in live or simulation mode")
             if self._analysis_active:
                 raise ValueError("Cannot record while file analysis is running")
         cfg = self.live_config.snapshot()
@@ -799,7 +839,7 @@ class TrackerEngine:
         else:
             self._focus_locked = True
             self._live_lens_position = cfg.lens_position
-        return self._camera.set_focus(cfg.af_mode, cfg.af_range, cfg.lens_position)
+        return self._camera.set_focus(cfg.af_mode, cfg.lens_position)
 
     def set_focus_lock(self, locked: bool) -> tuple[bool, bool, dict[str, Any]]:
         cfg = self.live_config.snapshot()
@@ -817,10 +857,10 @@ class TrackerEngine:
 
         target_mode = self._last_af_mode if self._last_af_mode in ("continuous", "auto") else "continuous"
         updated = self.live_config.update({"af_mode": target_mode})
-        ok = self._camera.set_focus(updated.af_mode, updated.af_range, updated.lens_position)
+        ok = self._camera.set_focus(updated.af_mode, updated.lens_position)
         if ok:
             self._focus_locked = False
-            log.info("FOCUS UNLOCKED — autofocus resumed (%s/%s)", updated.af_mode, updated.af_range)
+            log.info("FOCUS UNLOCKED — autofocus resumed (%s)", updated.af_mode)
         return (ok, self._focus_locked, updated.to_public_dict())
 
     def trigger_autofocus(self) -> bool:
@@ -832,7 +872,7 @@ class TrackerEngine:
         if cfg.af_mode == "manual":
             self._focus_locked = False
             updated = self.live_config.update({"af_mode": "auto"})
-            return self._camera.set_focus("auto", updated.af_range, updated.lens_position)
+            return self._camera.set_focus("auto", updated.lens_position)
         return self._camera.trigger_autofocus()
 
     def _run_loop(self) -> None:
@@ -869,29 +909,37 @@ class TrackerEngine:
         )
 
         was_paused = False
+        active_source = "live"
         while not self._stop_event.is_set():
             with self._media_lock:
-                paused = self._source_mode != "live" or self._analysis_active
+                cur_source = self._source_mode
+                paused = cur_source not in ("live", "sim") or self._analysis_active
             if paused:
                 was_paused = True
                 time.sleep(0.05)
                 continue
-            if was_paused:
-                was_paused = False
-                last_frame_ts = time.monotonic()
 
             cfg = self.live_config.snapshot()
+            active_cam: Any = self._ensure_sim_camera(cfg) if cur_source == "sim" else camera
+            if was_paused or cur_source != active_source:
+                was_paused = False
+                active_source = cur_source
+                last_frame_ts = time.monotonic()
+                prev_fps = -1
+                prev_zoom_key = (-1.0, -1.0, -1.0)
+                self._camera_name = active_cam.name
+
             if int(cfg.fps) != prev_fps:
                 prev_fps = int(cfg.fps)
-                camera.set_fps(prev_fps)
+                active_cam.set_fps(prev_fps)
 
             zoom_key = (round(cfg.zoom, 3), round(cfg.pan_x, 3), round(cfg.pan_y, 3))
             if zoom_key != prev_zoom_key:
                 prev_zoom_key = zoom_key
-                if camera.set_crop(cfg.zoom, cfg.pan_x, cfg.pan_y):
+                if active_cam.set_crop(cfg.zoom, cfg.pan_x, cfg.pan_y):
                     tracker.clear_trails(reset_tracks=True)
 
-            gray, color, ts = camera.read()
+            gray, color, ts = active_cam.read()
             if gray is None:
                 consecutive_read_errors += 1
                 if consecutive_read_errors == 1 or consecutive_read_errors % 30 == 0:
@@ -915,7 +963,7 @@ class TrackerEngine:
 
             with self._engine_step_lock:
                 with self._media_lock:
-                    if self._source_mode != "live" or self._analysis_active:
+                    if self._source_mode != cur_source or self._analysis_active:
                         was_paused = True
                         continue
                 result: FrameResult = tracker.process(gray, ts, cfg, capture_mask=want_mask)
@@ -978,9 +1026,9 @@ class TrackerEngine:
             else:
                 overall_state = "SEARCHING"
 
-            if camera.has_autofocus and (ts - last_meta_ts) >= 0.25:
+            if active_cam.has_autofocus and (ts - last_meta_ts) >= 0.25:
                 last_meta_ts = ts
-                val = camera.get_lens_position()
+                val = active_cam.get_lens_position()
                 if val is not None:
                     self._live_lens_position = round(val, 2)
 

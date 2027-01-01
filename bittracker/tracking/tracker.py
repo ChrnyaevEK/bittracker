@@ -8,7 +8,7 @@ import time
 from typing import List
 
 from .association import TrackManager, TrackSnapshot, TrailSegment
-from .config import TrackerConfig
+from ..core.config import TrackerConfig
 from .detector import CircleDetector
 from .renderer import OverlayRenderer
 
@@ -49,12 +49,8 @@ class MultiTargetTracker:
         with self._lock:
             events = self._manager.update(candidates, timestamp, cfg)
 
-            scroll_dy = int(cfg.trace_scroll_px) if (cfg.trace_scroll and cfg.show_trace) else 0
-            if scroll_dy > 0:
-                self._renderer.scroll_trails(fh, fw, scroll_dy)
-
             if events.new_segments:
-                self._renderer.add_segments(fh, fw, events.new_segments, cfg.trace_width, y0_offset=scroll_dy)
+                self._renderer.add_segments(fh, fw, events.new_segments, cfg.trace_width)
                 self._total_points_drawn += len(events.new_segments)
 
             trace_count = self._total_points_drawn

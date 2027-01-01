@@ -11,12 +11,22 @@ from pathlib import Path
 import socket
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 log = logging.getLogger("bittracker.http")
 
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+STATIC_DIR = Path(__file__).resolve().parent.parent.parent / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
+_STATIC_MIME_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
 
 
 class BittrackerHTTPServer(ThreadingHTTPServer):
@@ -97,6 +107,10 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                 "text/html; charset=utf-8",
                 self.server._index_bytes,  # type: ignore[attr-defined]
             )
+            return
+
+        if path.startswith("/static/"):
+            self._handle_static(path[len("/static/"):])
             return
 
         if path == "/api/health":
@@ -251,12 +265,12 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
             try:
                 body = self._read_json_body()
                 updated = self.engine.live_config.update(body)
-                if any(k in body for k in ("af_mode", "af_range", "lens_position")):
+                if any(k in body for k in ("af_mode", "lens_position")):
                     self.engine.apply_focus()
                 if "video_enabled" in body:
                     self.engine.notify_stream_state()
                 log.info(
-                    "Updated config: polarity=%s thresh=%s d=%.0f..%.0fpx circ=%.2f max_targets=%d jump=%.0f af=%s/%s video=%s",
+                    "Updated config: polarity=%s thresh=%s d=%.0f..%.0fpx circ=%.2f max_targets=%d jump=%.0f af=%s video=%s",
                     updated.polarity,
                     updated.thresh_mode,
                     updated.min_diameter,
@@ -265,7 +279,6 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                     updated.max_targets,
                     updated.max_jump_px,
                     updated.af_mode,
-                    updated.af_range,
                     "on" if updated.video_enabled else "off",
                 )
                 self._send_json(HTTPStatus.OK, updated.to_public_dict())
@@ -351,6 +364,30 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+    def _handle_static(self, rel_path: str) -> None:
+        decoded = unquote(rel_path)
+        if not decoded or decoded.startswith("/") or "\x00" in decoded or "\\" in decoded:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid static path"})
+            return
+        parts = decoded.split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid static path"})
+            return
+        static_root = STATIC_DIR.resolve()
+        candidate = (static_root / decoded).resolve()
+        if static_root not in candidate.parents:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid static path"})
+            return
+        if not candidate.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            return
+        ext = candidate.suffix.lower()
+        ctype = _STATIC_MIME_TYPES.get(ext)
+        if not ctype:
+            ctype, _ = mimetypes.guess_type(candidate.name)
+            ctype = ctype or "application/octet-stream"
+        self._send_bytes(HTTPStatus.OK, ctype, candidate.read_bytes())
 
     def _handle_video_upload(self, qs: dict[str, list[str]]) -> None:
         name = qs.get("name", [""])[0].strip()
@@ -448,9 +485,10 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
             self.connection.settimeout(4.0)
         except OSError:
             pass
+        mime = "image/png" if jpeg.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
         self._send_bytes(
             HTTPStatus.OK,
-            "image/jpeg",
+            mime,
             jpeg,
             extra_headers={"X-Frame-Seq": str(seq)},
         )
@@ -487,9 +525,10 @@ class BittrackerRequestHandler(BaseHTTPRequestHandler):
                 if jpeg is None or new_seq == seq:
                     continue
                 seq = new_seq
+                mime = b"image/png" if jpeg.startswith(b"\x89PNG\r\n\x1a\n") else b"image/jpeg"
                 header = (
                     b"--" + boundary + b"\r\n"
-                    b"Content-Type: image/jpeg\r\n"
+                    b"Content-Type: " + mime + b"\r\n"
                     b"Content-Length: " + str(len(jpeg)).encode("ascii") + b"\r\n\r\n"
                 )
                 self.wfile.write(header)
