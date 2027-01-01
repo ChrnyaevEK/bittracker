@@ -1,5 +1,7 @@
 import { dom, formatLens, postJSON, state } from "./state.js";
 import { initDraw } from "./draw.js";
+import { initLevelBars } from "./levels.js";
+import { initGrid } from "./grid.js";
 import {
   applyVideoMode,
   clearTraceCanvas,
@@ -384,6 +386,8 @@ function connectSSE() {
 
 initTabs();
 initDraw();
+initGrid();
+initLevelBars();
 initFiles();
 initConfigs();
 bindControls();

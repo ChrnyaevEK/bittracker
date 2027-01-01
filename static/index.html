@@ -30,13 +30,31 @@
         </div>
       </header>
 
-      <main class="video">
-        <video id="webrtc-video" autoplay playsinline muted></video>
-        <canvas id="stream-canvas" width="640" height="480"></canvas>
-        <canvas id="trace-canvas" width="640" height="480"></canvas>
-        <canvas id="draw-canvas" width="640" height="480"></canvas>
-        <div id="stream-fallback">Stream disconnected — retrying...</div>
-      </main>
+      <div class="stage-grid">
+        <div class="rail-corner rail-tl" aria-hidden="true"></div>
+        <div id="rail-top" class="rail rail-top" aria-label="Remove X level bars"></div>
+        <div class="rail-corner rail-tr">
+          <button id="btn-add-y-bar" class="rail-add-btn" type="button" title="Add horizontal Y level bar" aria-label="Add Y level bar">+Y</button>
+        </div>
+
+        <div id="rail-left" class="rail rail-left" aria-label="Remove Y level bars"></div>
+        <main class="video">
+          <video id="webrtc-video" autoplay playsinline muted></video>
+          <canvas id="stream-canvas" width="640" height="480"></canvas>
+          <canvas id="trace-canvas" width="640" height="480"></canvas>
+          <canvas id="grid-canvas" width="640" height="480"></canvas>
+          <canvas id="draw-canvas" width="640" height="480"></canvas>
+          <div id="levels-layer" aria-hidden="true"></div>
+          <div id="stream-fallback">Stream disconnected — retrying...</div>
+        </main>
+        <div id="rail-right" class="rail rail-right" aria-label="Move Y level bars"></div>
+
+        <div class="rail-corner rail-bl">
+          <button id="btn-add-x-bar" class="rail-add-btn" type="button" title="Add vertical X level bar" aria-label="Add X level bar">+X</button>
+        </div>
+        <div id="rail-bottom" class="rail rail-bottom" aria-label="Move X level bars"></div>
+        <div class="rail-corner rail-br" aria-hidden="true"></div>
+      </div>
 
       <footer class="bottombar">
         <div class="bar-group">
@@ -49,6 +67,17 @@
           <span class="kbd-hint">Space to pause</span>
         </div>
         <div class="bar-group">
+          <label class="bar-label" for="c-grid-type">Grid</label>
+          <select id="c-grid-type" class="bar-select" title="Overlay alignment grid">
+            <option value="off">Off</option>
+            <option value="thirds">Thirds (3×3)</option>
+            <option value="quad">Grid 4×4</option>
+            <option value="fine">Grid 8×8</option>
+            <option value="crosshair">Crosshair</option>
+            <option value="reticle">Reticle</option>
+            <option value="diagonals">Diagonals</option>
+          </select>
+          <span class="bar-sep" aria-hidden="true"></span>
           <span class="bar-label">Draw</span>
           <div class="swatches" role="group" aria-label="Quick drawing colors">
             <button type="button" class="swatch is-selected" data-color="#ff3b30" style="--swatch:#ff3b30" title="Red" aria-label="Red ink"></button>

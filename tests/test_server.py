@@ -236,6 +236,13 @@ class TestHTTPServer(unittest.TestCase):
                     self.assertIn("btn-cfg-add", html)
                     self.assertIn("btn-cfg-del", html)
                     self.assertIn("draw-canvas", html)
+                    self.assertIn("levels-layer", html)
+                    self.assertIn("btn-add-x-bar", html)
+                    self.assertIn("btn-add-y-bar", html)
+                    self.assertIn("rail-top", html)
+                    self.assertIn("rail-bottom", html)
+                    self.assertIn("rail-left", html)
+                    self.assertIn("rail-right", html)
                     self.assertNotIn("c-draw-enabled", html)
                     self.assertIn("btn-clear-draw", html)
                     self.assertIn("btn-pause", html)
@@ -291,7 +298,7 @@ class TestHTTPServer(unittest.TestCase):
                     self.assertIn("pointer-events: auto", css)
 
                 static_js_contents = {}
-                for name in ("state.js", "draw.js", "stream.js", "files.js", "configs.js", "app.js"):
+                for name in ("state.js", "draw.js", "levels.js", "stream.js", "files.js", "configs.js", "app.js"):
                     with urlopen(f"http://127.0.0.1:{port}/static/js/{name}") as resp:
                         self.assertEqual(resp.status, 200)
                         self.assertIn("javascript", resp.headers.get("Content-Type", ""))

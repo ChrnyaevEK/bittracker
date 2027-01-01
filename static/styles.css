@@ -157,10 +157,109 @@ body {
   align-self: center;
 }
 
-/* ---------- Video stage ---------- */
+/* ---------- Video stage & transparent overlay X/Y level bar rails ---------- */
+
+.stage-grid {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  background: var(--bg-stage);
+  overflow: hidden;
+}
+
+.rail-corner {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.rail-tl,
+.rail-br {
+  display: none;
+}
+
+.rail-tr {
+  top: 6px;
+  right: 6px;
+}
+
+.rail-bl {
+  bottom: 6px;
+  left: 6px;
+}
+
+.rail {
+  position: absolute;
+  background: transparent;
+  border: 0;
+  overflow: visible;
+  pointer-events: none;
+  user-select: none;
+  z-index: 4;
+}
+
+.rail-top {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+}
+
+.rail-bottom {
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 30px;
+}
+
+.rail-left {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 28px;
+}
+
+.rail-right {
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 30px;
+}
+
+.rail-add-btn {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--accent-solid);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  pointer-events: auto;
+}
+
+.rail-add-btn:hover:not(:disabled) {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: var(--accent-text);
+}
 
 .video {
   flex: 1;
+  width: 100%;
+  height: 100%;
   min-height: 0;
   min-width: 0;
   display: flex;
@@ -201,6 +300,15 @@ body {
   image-rendering: crisp-edges;
 }
 
+#grid-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
 #draw-canvas {
   position: absolute;
   inset: 0;
@@ -211,6 +319,174 @@ body {
   cursor: crosshair;
   touch-action: none;
   z-index: 2;
+}
+
+#levels-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
+}
+
+.level-line {
+  position: absolute;
+  pointer-events: none;
+}
+
+.level-line-x {
+  width: 1px;
+  background: repeating-linear-gradient(
+    to bottom,
+    #ffffff 0px,
+    #ffffff 4px,
+    #000000 4px,
+    #000000 8px
+  );
+}
+
+.level-line-y {
+  height: 1px;
+  background: repeating-linear-gradient(
+    to right,
+    #ffffff 0px,
+    #ffffff 4px,
+    #000000 4px,
+    #000000 8px
+  );
+}
+
+.level-handle {
+  position: absolute;
+  padding: 0;
+  min-height: 0;
+  background: var(--accent-solid);
+  border: 1.5px solid #ffffff;
+  border-radius: 3px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  touch-action: none;
+  pointer-events: auto;
+  z-index: 4;
+  transition: background-color 120ms ease;
+}
+
+.level-handle:hover,
+.level-handle.is-dragging {
+  background: var(--accent);
+}
+
+.level-handle-x {
+  bottom: 5px;
+  width: 12px;
+  height: 18px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+}
+
+.level-handle-x::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 5px solid var(--accent-solid);
+}
+
+.level-handle-y {
+  right: 5px;
+  width: 18px;
+  height: 12px;
+  transform: translateY(-50%);
+  cursor: ns-resize;
+}
+
+.level-handle-y::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  top: 50%;
+  transform: translateY(-50%);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-right: 5px solid var(--accent-solid);
+}
+
+.level-tip {
+  display: none;
+  position: absolute;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: rgba(16, 32, 25, 0.92);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.level-handle-x .level-tip {
+  top: -26px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.level-handle-y .level-tip {
+  right: 26px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.level-handle:hover .level-tip,
+.level-handle.is-dragging .level-tip,
+.level-handle:focus-visible .level-tip {
+  display: block;
+}
+
+.level-remove {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  pointer-events: auto;
+  z-index: 4;
+}
+
+.level-remove:hover:not(:disabled) {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+.level-remove-x {
+  top: 6px;
+  transform: translateX(-50%);
+}
+
+.level-remove-x:active:not(:disabled) {
+  transform: translateX(-50%) scale(0.92);
+}
+
+.level-remove-y {
+  left: 6px;
+  transform: translateY(-50%);
+}
+
+.level-remove-y:active:not(:disabled) {
+  transform: translateY(-50%) scale(0.92);
 }
 
 #stream-fallback {
@@ -225,7 +501,7 @@ body {
   border-radius: var(--radius-sm);
   padding: 6px 12px;
   font-size: 12px;
-  z-index: 3;
+  z-index: 4;
 }
 
 #stream-fallback.visible {
@@ -265,6 +541,21 @@ body {
   font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+.bar-select {
+  width: auto;
+  min-width: 112px;
+  min-height: 30px;
+  padding: 4px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
 }
 
 .rec-group {
@@ -615,7 +906,7 @@ button:hover:not(:disabled) {
   border-color: #8ba395;
 }
 
-button:active:not(:disabled) {
+button:active:not(:disabled):not(.level-remove):not(.level-handle) {
   transform: translateY(0.5px);
 }
 
@@ -769,7 +1060,7 @@ input[type="checkbox"] {
     display: none;
   }
 
-  .video {
+  .stage-grid {
     height: 58vh;
     min-height: 280px;
   }
@@ -796,6 +1087,12 @@ input[type="checkbox"] {
 
   button {
     min-height: 40px;
+  }
+
+  .rail-add-btn,
+  .level-handle,
+  .level-remove {
+    min-height: 0;
   }
 }
 

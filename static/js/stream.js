@@ -1,5 +1,7 @@
 import { dom, state } from "./state.js";
 import { ensureDrawCanvasSize } from "./draw.js";
+import { layoutLevelBars } from "./levels.js";
+import { renderGrid } from "./grid.js";
 
 let webrtcSupported = typeof RTCPeerConnection === "function";
 let webrtcPC = null;
@@ -59,6 +61,8 @@ export function ensureCanvasSize(w, h) {
     trailCanvas.width = w;
     trailCanvas.height = h;
     clearTraceCanvas();
+    layoutLevelBars();
+    renderGrid();
   }
 }
 
@@ -69,6 +73,8 @@ export function drawVideoSource(src, w, h) {
     streamCanvas.width = w;
     streamCanvas.height = h;
     streamCtx.imageSmoothingEnabled = false;
+    layoutLevelBars();
+    renderGrid();
   }
   streamCtx.drawImage(src, 0, 0);
 }

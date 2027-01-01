@@ -15,6 +15,9 @@ trailCanvas.height = traceCanvas.height;
 const trailCtx = trailCanvas.getContext("2d");
 trailCtx.imageSmoothingEnabled = false;
 
+const gridCanvas = el("grid-canvas");
+const gridCtx = gridCanvas ? gridCanvas.getContext("2d") : null;
+
 const drawCanvas = el("draw-canvas");
 const drawCtx = drawCanvas.getContext("2d");
 
@@ -26,6 +29,8 @@ export const dom = {
   traceCtx,
   trailCanvas,
   trailCtx,
+  gridCanvas,
+  gridCtx,
   drawCanvas,
   drawCtx,
   streamFallback: el("stream-fallback"),
@@ -126,6 +131,15 @@ export const dom = {
   configNameInput: el("c-config-name"),
   btnCfgAdd: el("btn-cfg-add"),
   btnCfgDel: el("btn-cfg-del"),
+  videoStage: document.querySelector(".video"),
+  levelsLayer: el("levels-layer"),
+  railTop: el("rail-top"),
+  railBottom: el("rail-bottom"),
+  railLeft: el("rail-left"),
+  railRight: el("rail-right"),
+  btnAddXBar: el("btn-add-x-bar"),
+  btnAddYBar: el("btn-add-y-bar"),
+  gridTypeSelect: el("c-grid-type"),
 };
 
 export const state = {
